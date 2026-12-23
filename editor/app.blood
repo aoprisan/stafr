@@ -128,6 +128,15 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         if a.file.name.ends_with(".blood") { a.editor.toggle_comment("//") } else { a.note = "Comments only work in .blood files" }
         return .Redraw
     }
+    // Some systems keep Ctrl-Space for themselves.
+    if (ctrl && key.code == ' ') || (key.mods == terminal.MOD_ALT && key.code == '/') {
+        a.note = if a.editor.complete() is .Some((number, count)) {
+            if number == 0 { "As typed" } else { "Word $number of $count" }
+        } else {
+            "No word to finish"
+        }
+        return .Redraw
+    }
     if ctrl && key.code == ']' {
         if !a.editor.goto_bracket() { a.note = "No matching bracket" }
         return .Redraw

@@ -594,3 +594,17 @@ test "moves and duplicates lines from the keyboard" {
         assert r.app.editor.text() == "🛒\nț\nț" && shows(r, "Ln 3")
     }
 }
+
+test "Ctrl-Space finishes a word" {
+    provide { std.sys.MemFs } {
+        put("/a", "țară ța")?
+        let r = open_rig("/a")?
+        r.app.editor.goto(99)
+        r.send("\u{0}")
+        assert r.app.editor.text() == "țară țară" && shows(r, "Word 1 of 1")
+        r.send("\u{1b}/")
+        assert r.app.editor.text() == "țară ța" && shows(r, "As typed")
+        r.send(" \u{0}")
+        assert shows(r, "No word to finish")
+    }
+}

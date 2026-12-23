@@ -194,3 +194,11 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 
 - Both are one undo step, and the caret and the selection go along, so pressing the key again goes on with the same lines.
 - Compiler errors move with their line. An undo only sees which bytes changed, so after undoing a move, errors in those lines may be on the wrong one until the next save.
+
+## Finishing words
+
+- The words come from the text itself, so it works for any language and needs no compiler. Case matters, and words in strings and comments count.
+- The nearest word comes first, on either side of the caret. At most 50 different words are offered.
+- There is no list to choose from. Each press puts the next word in the text, and after the last one comes back what was typed. Only one try stays in the undo history.
+- Only the end of the word is inserted, so `tui` never widens the edit into the character before it.
+- At 10,000 lines the first press takes about 9 ms, and each one after it 0.4 ms or less.

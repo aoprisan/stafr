@@ -1,0 +1,90 @@
+/// Finishing a word from other words in the text.
+namespace stafr
+
+/// How many different words are offered, the nearest ones.
+const MOST_WORDS: u64 = 50
+
+/// Words on offer for the start of a word that ends at byte `at`.
+priv struct Offer {
+    at: u64
+    /// What each word adds after `at`.
+    ends: Vec<str>
+    /// How many have been tried. Past the last one, the text is as it was typed.
+    tried: u64
+    /// The text and caret after the last try. If either has changed, the offer is over.
+    rev: u64
+    caret: u64
+}
+
+/// Finishes the word before the caret with the nearest word that starts the same, before or after
+/// it. Calling it again tries the next one, and after the last one goes back to what was typed. Undo
+/// takes back the whole thing. Gives the number of the word, 0 for what was typed, and how many
+/// there are, or nothing if there are none.
+pub fn Editor.complete<H: Highlighter>(mut e: Editor<H>) -> Option<(u64, u64)> {
+    let offer = if e.offer.take() is .Some(old) && old.rev == e.input.rev() && old.caret == e.caret() && e.selection() is .None {
+        // Only one try stays in the undo history.
+        if old.tried > 0 && old.tried <= old.ends.len() { step_history(mut e, false) }
+        e.goto(old.at)
+        old
+    } else {
+        if !(e.selection() is .None) { return .None }
+        let at = e.caret()
+        Offer { at, ends: word_ends(e.text, at), tried: 0, rev: 0, caret: 0 }
+    }
+    let count = offer.ends.len()
+    if count == 0 { return .None }
+    offer.tried = if offer.tried >= count { 0 } else { offer.tried + 1 }
+    if offer.tried > 0 { e.insert(offer.ends[offer.tried - 1]) }
+    offer.rev = e.input.rev()
+    offer.caret = e.caret()
+    let number = offer.tried
+    e.offer = .Some(move offer)
+    .Some((number, count))
+}
+
+priv fn is_mark(c: std.text.Char) -> bool { c >= 0x300 && c <= 0x36F }
+
+priv fn in_word(c: std.text.Char) -> bool { c == '_' || is_mark(c) || std.text.is_alphanumeric(c) }
+
+/// The words of the text as byte ranges, in order. A word doesn't start with a digit.
+priv fn find_words(text: str, mut out: Vec<Range>) {
+    let at = 0u64
+    while at < text.len() {
+        let first = std.text.decode_char(text, at)
+        let start = at
+        at += first.len
+        if !in_word(first.c) { continue }
+        while at < text.len() {
+            let next = std.text.decode_char(text, at)
+            if !in_word(next.c) { break }
+            at += next.len
+        }
+        if !is_mark(first.c) && !(first.c >= '0' && first.c <= '9') { out.push(Range { start, end: at }) }
+    }
+}
+
+/// What the words that start like the one before byte `at` have after that start, nearest first.
+priv fn word_ends(text: str, at: u64) -> Vec<str> {
+    let ends: Vec<str> = []
+    let words: Vec<Range> = []
+    find_words(text, mut words)
+    let own = words.len()
+    for i in 0..words.len() { if words[i].start < at && at <= words[i].end { own = i; break } }
+    if own == words.len() { return ends }
+    let begun: view str = text[words[own].start..at]
+    // Outwards from the word on both sides.
+    let before = own
+    let after = own + 1
+    while ends.len() < MOST_WORDS && (before > 0 || after < words.len()) {
+        let back = after >= words.len() || (before > 0 && at - words[before - 1].end <= words[after].start - at)
+        let w = if back { before -= 1; words[before] } else { after += 1; words[after - 1] }
+        let word: view str = text[w.start..w.end]
+        if word.len() <= begun.len() || !word.starts_with(begun) { continue }
+        let rest: view str = word[begun.len()..word.len()]
+        // `s` and a combining comma are another letter than `s`.
+        if is_mark(std.text.decode_char(rest, 0).c) { continue }
+        let known = for r in ends { if r == rest { break true } } else { false }
+        if !known { ends.push(rest.to_owned()) }
+    }
+    ends
+}
