@@ -12,12 +12,14 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 - `stafr/`: the widget library. No file system access or process spawning.
 - `editor/`: the binary, with files, compiler checks, key bindings and Blood's colours.
 - `example/`: the README's example. `just gate` checks that both are the same.
+- `licenses/blood/`: Blood's notices, which each release must include. Copy them again when the toolchain changes.
 - `docs/DESIGN.md`: measurements and decisions. `docs/UPSTREAM.md`: problems in Blood or tui.
 
 ## Rules
 
 - `just gate` must pass before a commit. Stop for review after each phase.
 - A bare `fn` or `struct` is public today. Mark helpers `priv`. A `priv` free function works across the files of a package, a `priv` method only within its file.
+- To release: change the version everywhere `just version` looks, merge, then push a tag `vX.Y.Z`. CI makes a draft release, which the owner publishes.
 - Test every feature headlessly with `tui.TestApp`. Use `std.sys.MemFs` for file tests.
 - Use `std.Tape` property tests for undo and highlight ranges. Allow for the undo history limit.
 - Include Romanian letters and emoji in test data.
