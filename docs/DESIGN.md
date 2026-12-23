@@ -159,3 +159,33 @@ The widget alone at 120 by 40 in a release build, without syntax colours, typica
 | 10,000 | 0.09 ms | 0.11 ms | 0.46 ms | 4.5 ms |
 
 A search with letters outside ASCII is about ten times slower, because it decodes every character. That is still fast enough to run on each key.
+
+## Phase 4: editing comforts
+
+### Changing many lines
+
+- Indenting, commenting and replacing all build a list of small patches and apply them as one `replace_range` over whole lines. So each is one undo step, and `tui` never widens the edit inside a character.
+- The caret and the selection stay on the same text.
+- An edit that keeps the number of lines moves compiler errors line by line. Before, every error in it stretched over all the lines.
+
+### Undo by word
+
+- `tui` keeps one step for each typed character ([UPSTREAM.md](UPSTREAM.md), item 5). The editor counts how many of them belong together and undoes that many.
+- A word and the spaces after it are one step. Moving the caret, Enter, pasting and any other command start a new one.
+- The limit is still 10,000 of `tui`'s steps.
+
+### Brackets
+
+- The pair is marked when the caret is on a bracket or just after one. Brackets in strings and comments don't count, which works for any language because it uses the highlighter's marks.
+- Only brackets of the same kind are counted.
+- Drawing looks through at most 1,000 lines. Ctrl-] looks through the whole file.
+
+### Speed
+
+The widget with Blood's colours at 120 by 40 in a release build, typical of three runs.
+
+| Lines | Redraw | Redraw at a bracket without a match | Ctrl-] through the whole file | Indent all | Comment all | Replace four matches a line |
+|--:|--:|--:|--:|--:|--:|--:|
+| 100 | 0.14 ms | 0.22 ms | 0.08 ms | 0.04 ms | 0.04 ms | 0.04 ms |
+| 2,000 | 0.14 ms | 0.9 ms | 2.2 ms | 0.6 ms | 0.5 ms | 0.5 ms |
+| 10,000 | 0.15 ms | 0.9 ms | 13 ms | 2.6 ms | 2.9 ms | 2.8 ms |

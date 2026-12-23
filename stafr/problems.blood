@@ -52,6 +52,26 @@ priv fn follow_change(mut spots: Vec<Spot>, c: Change) {
     spots.truncate(kept)
 }
 
+/// Moves the spots after an edit `c` that turned `old` into `new`. If the edit kept the number of
+/// lines, as indenting several lines does, it counts as one change for each line. Otherwise every
+/// problem in it would stretch over all of them.
+priv fn follow_edit(mut spots: Vec<Spot>, old: str, new: str, c: Change) {
+    if spots.len() == 0 { return }
+    let before: view str = old[c.at..c.at + c.deleted]
+    let after: view str = new[c.at..c.at + c.inserted]
+    let from: Vec<u64> = []
+    let to: Vec<u64> = []
+    index_lines(before, mut from)
+    index_lines(after, mut to)
+    if from.len() != to.len() || from.len() == 1 { follow_change(mut spots, c); return }
+    // From the last line back, so the lines before keep their place.
+    for k in 0..from.len() {
+        let i = from.len() - 1 - k
+        let line = change_between(before[from[i]..line_end(before, from, i)], after[to[i]..line_end(after, to, i)])
+        if line.deleted + line.inserted > 0 { follow_change(mut spots, Change { at: c.at + from[i] + line.at, ..line }) }
+    }
+}
+
 /// Byte of a line and column in `text`, or the nearest one if they are out of range.
 priv fn byte_of(text: str, starts: Vec<u64>, line: u64, column: u64) -> u64 {
     let row = std.num.min<u64>(std.num.max<u64>(line, 1), starts.len()) - 1

@@ -25,6 +25,7 @@ pub struct Editor<H> {
     priv colours: Colours<H>
     /// Reported problems, by position.
     priv spots: Vec<Spot> = []
+    priv steps: Steps = Steps {}
     priv query: str = ""
     priv matches: Vec<Range> = []
     /// First visible row and cell.
@@ -36,6 +37,8 @@ pub struct Editor<H> {
     /// Scratch buffers for drawing.
     priv marks: Vec<Mark> = []
     priv runs: Vec<Run> = []
+    /// The brackets to mark in this draw.
+    priv pair: Option<(u64, u64)> = .None
     priv shown: str = ""
 }
 
@@ -98,7 +101,7 @@ pub fn Editor.insert<H: Highlighter>(mut e: Editor<H>, text: str) {
     } else {
         let _ = e.input.insert(text)
     }
-    e.sync()
+    sync(mut e)
 }
 
 /// Deletes the selected text and returns it.
@@ -110,10 +113,16 @@ pub fn Editor.cut<H: Highlighter>(mut e: Editor<H>) -> str {
 
 priv fn caret_row<H: Highlighter>(e: Editor<H>) -> u64 { row_of(e.starts, e.caret()) }
 
-/// Updates everything derived from the text after the input may have changed.
-priv fn Editor.sync<H: Highlighter>(mut e: Editor<H>) {
+/// Call after an edit, which may have changed nothing. `typing` says what it was, for undo.
+priv fn sync<H: Highlighter>(mut e: Editor<H>, typing: Typing = .Other) {
+    if e.input.rev() == e.rev { return }
+    note_edit(mut e.steps, typing)
+    refresh(mut e)
+}
+
+/// Updates everything derived from the text.
+priv fn refresh<H: Highlighter>(mut e: Editor<H>) {
     let rev = e.input.rev()
-    if rev == e.rev { return }
     let edit = e.input.take_last_edit()
     let text = e.input.text()
     let change = if rev == e.rev + 1 && edit is .Some(last) {
@@ -122,7 +131,7 @@ priv fn Editor.sync<H: Highlighter>(mut e: Editor<H>) {
         change_between(e.text, text)
     }
     forget_after(mut e.colours, row_of(e.starts, change.at))
-    follow_change(mut e.spots, change)
+    follow_edit(mut e.spots, e.text, text, change)
     e.text = move text
     e.rev = rev
     e.anchor = .None
@@ -144,6 +153,7 @@ pub fn Editor.goto_line<H: Highlighter>(mut e: Editor<H>, line: u64, column: u64
 
 /// `TextInputState` has no caret setter, so this presses arrow keys. See docs/UPSTREAM.md, item 1.
 priv fn Editor.move_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
+    e.steps.last = .Other
     let want = std.num.min<u64>(at, e.text.len())
     let row = caret_row(e)
     let target = row_of(e.starts, want)
@@ -182,9 +192,10 @@ pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) ->
         e.anchor = .None
     } else if key.mods == terminal.MOD_CTRL && key.code == 'a' {
         e.select_all()
+    } else if undoes(key) is .Some(redo) {
+        step_history(mut e, redo)
     } else {
         e.edit(key)
-        e.sync()
     }
     before != (e.input.rev(), e.caret(), e.anchor)
 }
@@ -197,7 +208,16 @@ priv fn moves_caret(code: u32) -> bool {
     false
 }
 
+/// Whether the key is redo (true) or undo (false), or neither.
+priv fn undoes(key: tui.KeyEvent) -> Option<bool> {
+    let shift = (key.mods & terminal.MOD_SHIFT) != 0
+    if (key.mods & ~terminal.MOD_SHIFT) != terminal.MOD_CTRL { return .None }
+    if key.code == 'z' || key.code == 'Z' { return .Some(shift) }
+    if key.code == 'y' && !shift { .Some(true) } else { .None }
+}
+
 priv fn Editor.move_by<H: Highlighter>(mut e: Editor<H>, code: u32, mods: u8) {
+    e.steps.last = .Other
     let row = caret_row(e)
     if code == terminal.KEY_PAGE_UP && mods == 0 {
         e.move_to_row(row - std.num.min<u64>(row, e.page))
@@ -216,6 +236,10 @@ priv fn Editor.edit<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
     let selected = e.selection() is .Some(_)
     if key.code == terminal.KEY_ENTER && (key.mods & terminal.MOD_CTRL) == 0 {
         e.new_line()
+    } else if key.code == terminal.KEY_TAB && key.mods == terminal.MOD_SHIFT {
+        e.unindent()
+    } else if key.code == terminal.KEY_TAB && key.mods == 0 && std.text.contains(e.selected_text(), "\n") {
+        e.indent()
     } else if key.code == terminal.KEY_TAB && key.mods == 0 {
         e.insert("    ")
     } else if selected && deletes(key) {
@@ -225,8 +249,19 @@ priv fn Editor.edit<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
     } else if key.code == '}' && types_text(key) && e.closes_block() {
         let at = e.caret()
         let _ = e.input.replace_range(at - TAB_WIDTH, at, "}")
+        sync(mut e)
     } else {
+        let at = e.caret()
+        let space = if types_text(key) { key.code == ' ' } else { at > 0 && e.text.byte(at - 1) == ' ' }
         let _ = e.input.handle_key(key)
+        let typing: Typing = if types_text(key) {
+            .Typed { space }
+        } else if key.code == terminal.KEY_BACKSPACE && key.mods == 0 {
+            .Erased { space }
+        } else {
+            .Other
+        }
+        sync(mut e, typing)
     }
 }
 

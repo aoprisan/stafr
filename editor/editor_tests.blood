@@ -530,3 +530,56 @@ test "goes to a line" {
         assert r.quit
     }
 }
+
+const CTRL_R: str = "\u{12}"
+const CTRL_SLASH: str = "\u{1f}"
+const CTRL_BRACKET: str = "\u{1d}"
+const TAB: str = "\t"
+
+test "replaces from the prompt" {
+    provide { std.sys.MemFs } {
+        let text = "ța\nța\nța 🛒"
+        put("/a", text)?
+        let r = open_rig("/a")?
+        r.send(CTRL_R)
+        r.send("ța")
+        assert r.term.row(BAR - 1).starts_with(" Find:    ța") && r.bar().starts_with(" Replace:")
+        assert r.term.rt.grid.cursor_row == BAR - 1
+        r.send(TAB)
+        r.send("oraș")
+        assert r.term.rt.grid.cursor_row == BAR && shows(r, "oraș") && r.app.editor.text() == text
+        r.send("\r")
+        assert r.app.editor.text() == "oraș\nța\nța 🛒" && r.app.editor.position() == (2, 3)
+        r.send(CTRL_R)
+        assert r.app.editor.text() == "oraș\noraș\noraș 🛒" && std.text.contains(r.term.row(BAR - 1), "Replaced 2")
+        r.send(ESC)
+        r.send("\u{1a}")
+        assert r.app.editor.text() == "oraș\nța\nța 🛒"
+        // Ctrl-R in a search adds the second row.
+        r.send(CTRL_F)
+        assert !shows(r, "Replace:")
+        r.send(CTRL_R)
+        assert shows(r, "Replace:")
+    }
+}
+
+test "comments lines and follows brackets" {
+    provide { std.sys.MemFs } {
+        put("/a.blood", "f(ț)")?
+        let r = open_rig("/a.blood")?
+        r.send(CTRL_SLASH)
+        assert r.app.editor.text() == "// f(ț)"
+        r.send("\u{1b}[47;5u")
+        assert r.app.editor.text() == "f(ț)"
+        r.app.editor.goto(1)
+        r.send(CTRL_BRACKET)
+        assert r.app.editor.position() == (1, 4)
+        r.app.editor.goto(0)
+        r.send(CTRL_BRACKET)
+        assert shows(r, "No matching bracket")
+        put("/a.txt", "x")?
+        let r = open_rig("/a.txt")?
+        r.send(CTRL_SLASH)
+        assert r.app.editor.text() == "x" && shows(r, "only work in .blood")
+    }
+}

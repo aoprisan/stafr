@@ -18,6 +18,8 @@ pub struct Palette {
     pub problem: tui.Color
     pub selection: tui.Color
     pub found: tui.Color
+    /// Behind a pair of brackets.
+    pub bracket: tui.Color
 }
 
 pub const DARK: Palette = Palette {
@@ -34,6 +36,7 @@ pub const DARK: Palette = Palette {
     problem: tui.Color.hex(0xFF6B70),
     selection: tui.Color.hex(0x264F78),
     found: tui.Color.hex(0x594300),
+    bracket: tui.Color.hex(0x4B5263),
 }
 
 pub const LIGHT: Palette = Palette {
@@ -50,6 +53,7 @@ pub const LIGHT: Palette = Palette {
     problem: tui.Color.hex(0xC4001A),
     selection: tui.Color.hex(0xB9D3FA),
     found: tui.Color.hex(0xFFE58A),
+    bracket: tui.Color.hex(0xC9CED8),
 }
 
 pub fn Palette.of(p: Palette, kind: Kind) -> tui.Color {
@@ -97,6 +101,7 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
     if e.top + rows > e.starts.len() { e.top = e.starts.len() - std.num.min<u64>(rows, e.starts.len()) }
     follow(mut e.top, row, rows)
     let last = std.num.min<u64>(e.top + rows, e.starts.len())
+    e.pair = bracket_pair(mut e, NEAR_ROWS)
     let line_from = 0u64
     let line_to = 0u64
     e.shown.clear()
@@ -133,11 +138,11 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to
             let marked = run.selected || run.found
-            if !current && !run.problem && !marked && run.kind is .Plain { continue }
+            if !current && !run.problem && !marked && !run.bracket && run.kind is .Plain { continue }
             v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), tui.Style {
                 foreground: if marked { tui.Color.default() } else if run.problem { palette.problem } else { palette.of(run.kind) },
-                background: if run.selected { palette.selection } else if run.found { palette.found } else if current { palette.current_line } else { tui.Color.default() },
-                bold: run.kind is .Keyword,
+                background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
+                bold: run.kind is .Keyword || run.bracket,
                 underline: run.problem,
             })
         }

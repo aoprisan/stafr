@@ -37,6 +37,8 @@ assert input.caret() == 6 // the start of the last line, not its end (10)
 
 With the default limit of 64 edits, undo reaches back only 64 characters. The limit can be raised with `set_history_limit`, but typing isn't grouped.
 
+**In `stafr`:** the editor counts the steps of each word and undoes them together. **Suggested fix:** group typing in `tui`, so every input gets it.
+
 ## 6. `tui.run` never paints canvases
 
 `View.canvas` needs an `after_paint` callback, which only `render_with_canvas` and `paint_with_canvas` take. An app that draws on a canvas has to write its own event loop.

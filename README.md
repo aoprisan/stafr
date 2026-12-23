@@ -79,7 +79,8 @@ What you can call on an `Editor`:
 | Text | `text`, `insert`, `paste`, `line_count` |
 | Caret | `caret`, `position`, `goto`, `goto_line` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
-| Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number` |
+| Lines | `indent`, `unindent`, `toggle_comment` |
+| Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
 | Keys | `handle_key` |
 
@@ -110,6 +111,10 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Ctrl-A | Select all |
 | Ctrl-C, Ctrl-X, Ctrl-V | Copy, cut, paste |
 | Ctrl-F | Find, ignoring case. Enter or Down goes to the next match, Shift-Enter or Up to the previous one. |
+| Ctrl-R | Find and replace. Tab moves between the two rows. In the second, Enter replaces the selected match. Ctrl-R again replaces all of them. |
+| Tab, Shift-Tab | Indent or unindent the selected lines. Without a selection, Tab inserts four spaces. |
+| Ctrl-/ | Comment lines out, or back in (`.blood` files) |
+| Ctrl-] | Go to the matching bracket |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
 | Ctrl-Z, Ctrl-Y | Undo, redo |
 | Tab | Insert 4 spaces |

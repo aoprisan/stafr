@@ -205,7 +205,7 @@ const PIECES: [str; 16] = ["a", "ș", "ț ă", "🛒", "👨‍👩‍👧", "\u
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(11) {
+    match t.pick(18) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -217,6 +217,19 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
             let _ = e.handle_key(tui.KeyEvent { code: codes[t.pick(codes.len())], mods: terminal.MOD_SHIFT })
         },
         9 => { let _ = e.cut() },
+        10 => e.indent(),
+        11 => e.unindent(),
+        12 => e.toggle_comment("//"),
+        13 => {
+            e.search(["ș", "a", "\n", "🛒"][t.pick(4)])
+            if t.pick(2) == 0 { let _ = e.replace_all(["", "ț🛒", "a\n"][t.pick(3)]) } else { let _ = e.replace_match("ăa") }
+            e.search("")
+        },
+        14 | 15 => {
+            let codes: Vec<u32> = [0x219, 'a', ' ']
+            let _ = e.handle_key(tui.KeyEvent { code: codes[t.pick(3)] })
+        },
+        16 => { let _ = e.goto_bracket() },
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
 }
@@ -229,6 +242,9 @@ test "undoing every edit restores the text" {
         for _i in 0..t.uint_span(1, 80) { random_step(mut e, mut t) }
         let after = e.text().to_owned()
         let edits = e.input.undo_len()
+        let total = 0u64
+        for n in e.steps.undo { total += n.to_u64() }
+        if total != edits { return false }
         for _i in 0..edits { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
         let undone = e.text() == start
         for _i in 0..edits { let _ = e.handle_key(tui.KeyEvent { code: 'y', mods: terminal.MOD_CTRL }) }
@@ -238,7 +254,11 @@ test "undoing every edit restores the text" {
 
 test "undo stops at the limit and keeps the rest" {
     let e = Editor.new("", Sample {})
-    for _i in 0..UNDO_EDITS + 5 { let _ = e.handle_key(tui.KeyEvent { code: 'x' }) }
+    // Moving the caret makes each letter its own step.
+    for _i in 0..UNDO_EDITS + 5 {
+        let _ = e.handle_key(tui.KeyEvent { code: 'x' })
+        e.goto(e.text().len())
+    }
     assert e.input.undo_len() == UNDO_EDITS
     for _i in 0..UNDO_EDITS + 5 { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
     assert e.text() == "xxxxx"
@@ -576,4 +596,173 @@ test "the caller can choose the palette" {
     let palette = Palette { current_line: tui.Color.hex(0x112233), ..DARK }
     let _ = app.draw { mut v => editor(mut v, "code", mut e, 20, 1, .Some(palette)) }
     assert terminal.cell_style(app.rt.grid, 3, 0).bg == palette.current_line.to_term()
+}
+
+test "undo takes back a word, not a letter" {
+    let r = rig("")
+    r.keys("unu două  ș")
+    r.key('z', CTRL)
+    assert r.e.text() == "unu două  "
+    r.key('z', CTRL)
+    assert r.e.text() == "unu "
+    r.key('y', CTRL)
+    assert r.e.text() == "unu două  "
+    r.key('Z', CTRL | SHIFT)
+    assert r.e.text() == "unu două  ș"
+    r.key('z', CTRL)
+    r.keys("x")
+    r.key('y', CTRL)
+    assert r.e.text() == "unu două  x"
+    // Moving, Enter and pasting start a new step.
+    let r = rig("")
+    r.keys("ab")
+    r.key(terminal.KEY_LEFT)
+    r.keys("cd")
+    r.key(terminal.KEY_ENTER)
+    r.keys("e")
+    r.key('z', CTRL)
+    r.key('z', CTRL)
+    assert r.e.text() == "acdb"
+    r.key('z', CTRL)
+    assert r.e.text() == "ab"
+    r.keys("x")
+    r.e.goto(1)
+    r.keys("y")
+    r.key('z', CTRL)
+    assert r.e.text() == "axb"
+    r.key('z', CTRL)
+    // So does erasing, a word at a time.
+    r.key(terminal.KEY_END)
+    r.keys(" țară")
+    for _i in 0..3 { r.key(terminal.KEY_BACKSPACE) }
+    r.key('z', CTRL)
+    assert r.e.text() == "ab țară"
+}
+
+test "a long word past the undo limit is still one step" {
+    let e = Editor.new("", Sample {})
+    for _i in 0..UNDO_EDITS + 5 { let _ = e.handle_key(tui.KeyEvent { code: 'x' }) }
+    let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+    assert e.text() == "xxxxx"
+    let _ = e.handle_key(tui.KeyEvent { code: 'y', mods: CTRL })
+    assert e.text().len() == UNDO_EDITS + 5
+}
+
+test "Tab and Shift-Tab move the selected lines" {
+    let r = rig("ă {\n\n  🛒\n}\nz")
+    r.e.select(1, 12)
+    let picked = r.e.selected_text()
+    r.key(terminal.KEY_TAB)
+    assert r.e.text() == "    ă {\n\n      🛒\n}\nz"
+    r.key(terminal.KEY_TAB, SHIFT)
+    assert r.e.text() == "ă {\n\n  🛒\n}\nz" && r.e.selected_text() == picked
+    r.key('z', CTRL)
+    r.key('z', CTRL)
+    assert r.e.text() == "ă {\n\n  🛒\n}\nz"
+    // A selection that ends at the start of a line leaves that line alone.
+    r.e.select(0, 6)
+    r.e.indent()
+    assert r.e.text().starts_with("    ă {\n\n  🛒") && r.e.selected_text() == "    ă {\n\n"
+    // Without a selection, Shift-Tab moves the caret's line, and the caret stays on its letter.
+    let r = rig("\tș\n      b")
+    r.e.goto(3)
+    r.key(terminal.KEY_TAB, SHIFT)
+    assert r.e.text() == "ș\n      b" && r.e.caret() == 2
+    r.e.goto(9)
+    r.key(terminal.KEY_TAB, SHIFT)
+    assert r.e.text() == "ș\n  b"
+    // A selection inside one line is replaced.
+    r.e.select(0, 2)
+    r.key(terminal.KEY_TAB)
+    assert r.e.text() == "    \n  b"
+}
+
+test "comments lines out and back in" {
+    let text = "  ă\n\n    // 🛒\n  b"
+    let e = Editor.new(text.clone(), Sample {})
+    e.select_all()
+    e.toggle_comment("//")
+    assert e.text() == "  // ă\n\n  //   // 🛒\n  // b"
+    e.toggle_comment("//")
+    assert e.text() == text
+    e.goto(4)
+    e.toggle_comment("#")
+    assert e.text().starts_with("  # ă\n") && e.caret() == 6
+    // A selection that ends where the sign goes grows over it.
+    let e = Editor.new("  a\n  b", Sample {})
+    e.select(1, 6)
+    e.toggle_comment("//")
+    assert e.text() == "  // a\n  // b" && e.selected_text() == " // a\n  // "
+    let e = Editor.new("//ț\r\n//\r\n", Sample {})
+    e.select_all()
+    e.toggle_comment("//")
+    assert e.text() == "ț\r\n\r\n"
+}
+
+test "replaces one match at a time, or all in one step" {
+    let e = Editor.new("ța ȚA țață", Sample {})
+    assert e.find("ța", 0)
+    assert e.replace_match("ța🛒") && e.text() == "ța🛒 ȚA țață" && e.selected_text() == "ȚA"
+    assert e.replace_match("") && e.text() == "ța🛒  țață" && e.selected_text() == "ța"
+    assert e.replace_all("x") == 2 && e.text() == "x🛒  xță"
+    let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+    assert e.text() == "ța🛒  țață"
+    e.search("lipsă")
+    assert e.replace_all("x") == 0 && !e.replace_match("x") && e.text() == "ța🛒  țață"
+}
+
+test "replacing all matches is the same as doing it by hand" {
+    verify.property(name: "replace", seed: 9, trials: 300) { mut t =>
+        let text = ""
+        for _i in 0..t.pick(20) { text.push(["a", "ș", "🛒", "\n", "\r\n", "\u{301}"][t.pick(6)]) }
+        let query = ["a", "ș", "aș", "\n"][t.pick(4)]
+        let with = ["", "ț", "aa", "\n"][t.pick(4)]
+        let e = Editor.new(text.clone(), Sample {})
+        e.search(query)
+        let count = e.replace_all(with)
+        let want = ""
+        let at = 0u64
+        let hits = 0u64
+        while at < text.len() {
+            if text[at..text.len()].starts_with(query) { want.push(with); at += query.len(); hits += 1 }
+            else {
+                let end = at + 1
+                while !text.is_char_boundary(end) { end += 1 }
+                want.push(text[at..end])
+                at = end
+            }
+        }
+        e.text() == want && count == hits
+    }
+}
+
+test "shows and follows a pair of brackets, but not in strings and comments" {
+    let r = rig("f(\"ț)\", [🛒], //)\n g())\nx)")
+    r.e.goto(1)
+    r.draw()
+    let dark = DARK.bracket.to_term()
+    assert r.background(4, 0) == dark && r.background(7, 1) == dark
+    assert r.background(6, 0) != dark && r.background(18, 0) != dark && r.background(6, 1) != dark
+    assert r.e.goto_bracket() && r.e.position() == (2, 5)
+    assert r.e.goto_bracket() && r.e.position() == (1, 2)
+    // Just after a bracket counts too.
+    r.e.goto_line(2, 6)
+    assert r.e.goto_bracket() && r.e.position() == (1, 2)
+    r.e.goto_line(3, 2)
+    assert !r.e.goto_bracket() && r.e.position() == (3, 2)
+    r.e.goto(4)
+    assert !r.e.goto_bracket()
+}
+
+test "problems stay on their own line when several lines change at once" {
+    let text = "ă b\nc d\ne f"
+    let e = Editor.new(text.clone(), Sample {})
+    e.set_problems(text, [problem(1, 3, "b"), problem(2, 3, "d"), problem(3, 1, "e")])
+    e.select_all()
+    e.indent()
+    e.toggle_comment("//")
+    e.goto_line(3, 99)
+    assert e.next_problem() && e.position() == (1, 10) && e.problem_here() == .Some("b")
+    assert e.next_problem() && e.position() == (2, 10) && e.problem_here() == .Some("d")
+    assert e.next_problem() && e.position() == (3, 8) && e.problem_here() == .Some("e")
 }

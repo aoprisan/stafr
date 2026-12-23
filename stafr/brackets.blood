@@ -1,0 +1,75 @@
+/// Finding the bracket that belongs to another one.
+namespace stafr
+
+/// How many lines drawing looks through for the other bracket, so a missing one doesn't slow it down.
+const NEAR_ROWS: u64 = 1_000
+
+/// The bracket at the caret, or else just before it, and the one that belongs to it. Ignores
+/// brackets in strings and comments. Looks through at most `rows` lines.
+priv fn bracket_pair<H: Highlighter>(mut e: Editor<H>, rows: u64) -> Option<(u64, u64)> {
+    let row = caret_row(e)
+    let caret = e.caret()
+    for back in 0u64..2 {
+        if caret < e.starts[row] + back { break }
+        let at = caret - back
+        if at >= line_end(e.text, e.starts, row) { continue }
+        let .Some((other, forward)) = partner(e.text.byte(at)) else { continue }
+        mark_line(mut e.colours, e.text, e.starts, row, mut e.marks)
+        if !is_code(e.marks, at - e.starts[row]) { continue }
+        if other_bracket(mut e, row, at, other, forward, rows) is .Some(found) { return .Some((at, found)) }
+    }
+    .None
+}
+
+/// The other bracket of a kind, and whether it comes later in the text.
+priv fn partner(b: u8) -> Option<(u8, bool)> {
+    if b == '(' { .Some((')', true)) }
+    else if b == '[' { .Some((']', true)) }
+    else if b == '{' { .Some(('}', true)) }
+    else if b == ')' { .Some(('(', false)) }
+    else if b == ']' { .Some(('[', false)) }
+    else if b == '}' { .Some(('{', false)) }
+    else { .None }
+}
+
+/// Whether byte `at` of a line is outside strings and comments.
+priv fn is_code(marks: Vec<Mark>, at: u64) -> bool {
+    for m in marks { if m.start <= at && at < m.end { return !(m.kind is .String | .Comment) } }
+    true
+}
+
+/// Counts brackets of one kind from byte `at` until they balance.
+priv fn other_bracket<H: Highlighter>(mut e: Editor<H>, from_row: u64, at: u64, other: u8, forward: bool, rows: u64) -> Option<u64> {
+    let own = e.text.byte(at)
+    let depth = 0u64
+    for step in 0..rows {
+        if if forward { from_row + step >= e.starts.len() } else { step > from_row } { break }
+        let row = if forward { from_row + step } else { from_row - step }
+        let from = e.starts[row]
+        let to = line_end(e.text, e.starts, row)
+        mark_line(mut e.colours, e.text, e.starts, row, mut e.marks)
+        for k in 0..e.marks.len() {
+            let m = e.marks[if forward { k } else { e.marks.len() - 1 - k }]
+            if m.kind is .String | .Comment { continue }
+            for j in 0..m.end - m.start {
+                let i = from + (if forward { m.start + j } else { m.end - 1 - j })
+                if i >= to || (forward && i < at) || (!forward && i > at) { continue }
+                let b = e.text.byte(i)
+                if b == own { depth += 1 }
+                if b == other {
+                    depth -= 1
+                    if depth == 0 { return .Some(i) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Moves to the bracket that belongs to the one at the caret. Returns false if there is none.
+pub fn Editor.goto_bracket<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let rows = e.starts.len()
+    let .Some((_, to)) = bracket_pair(mut e, rows) else { return false }
+    e.goto(to)
+    true
+}

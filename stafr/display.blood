@@ -57,6 +57,8 @@ priv struct Run {
     /// Matches the search.
     found: bool = false
     selected: bool = false
+    /// One of the pair of brackets at the caret.
+    bracket: bool = false
 }
 
 /// Adds the part of line `row` in cells `e.left..e.left + width` to `e.shown`, and how it looks to
@@ -101,6 +103,7 @@ priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64
             problem,
             found: f < e.matches.len() && e.matches[f].start <= at,
             selected: selection.start <= at && at < selection.end,
+            bracket: e.pair is .Some((a, b)) && (at == a || at == b),
         })
         col = after
         at = g.end
