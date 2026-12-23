@@ -78,5 +78,8 @@ priv fn all_crlf(text: str) -> bool {
     pairs > 0 && pairs == std.text.count(text, "\n")
 }
 
+/// What to colour the file as, for `colours_for`.
+pub fn File.language(f: File) -> str { if f.name.ends_with(".blood") { "blood" } else { "" } }
+
 /// Whether there is nothing on disk yet.
 pub fn File.is_new(f: File) -> bool { f.disk is .None }

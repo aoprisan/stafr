@@ -107,7 +107,8 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Ctrl-S | Save, then run `blood check` in the background. If the file changed on disk, asks whether to overwrite it or load it. |
 | Ctrl-L | Load the file from disk again. Undo brings your text back. |
 | Ctrl-Q | Quit. Asks first if there are unsaved changes. |
-| F8 or Ctrl-N | Next error |
+| Ctrl-O | Open another file. Tab finishes the name. |
+| F8 or Ctrl-N | Next error. If this file has none, goes to the first one in another file. |
 | Shift-F8 or Ctrl-P | Previous error |
 | Shift with an arrow, Home, End or Page key | Select |
 | Ctrl-A | Select all |

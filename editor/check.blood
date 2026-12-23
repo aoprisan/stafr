@@ -16,8 +16,8 @@ pub struct Request {
 
 @derive(std.Eq, std.Show)
 pub enum Outcome {
-    /// Problems in the file, and how many there are in other files.
-    Checked { here: Vec<stafr.Problem>, elsewhere: u64 }
+    /// Problems in the file, how many there are in other files, and the place of the first of those.
+    Checked { here: Vec<stafr.Problem>, elsewhere: u64, first: Option<Place> }
     Failed { why: str }
 }
 
@@ -94,12 +94,16 @@ priv fn read_outcome(json: [u8], path: str) -> Outcome {
         let root = std.json.Cursor.new(json)
         let here: Vec<stafr.Problem> = []
         let elsewhere = 0u64
+        let first: Option<Place> = .None
         if root.opt_field("diagnostics")? is .Some(list) {
             while list.next_elem()? is .Some(item) {
                 let found = read_diagnostic(item.as_str()?)
                 if found is .Some((file, problem)) && file == path {
                     here.push(problem.clone())
                 } else {
+                    if first is .None && found is .Some((file, problem)) {
+                        first = .Some(Place { path: file.clone(), line: problem.line, column: problem.column })
+                    }
                     elsewhere += 1
                 }
             }
@@ -108,7 +112,7 @@ priv fn read_outcome(json: [u8], path: str) -> Outcome {
             // No project, a broken manifest, a wrong toolchain and so on.
             return .Failed { why: root.opt_str("message")?.unwrap_or("blood check gave no reason") }
         }
-        .Checked { here: move here, elsewhere }
+        .Checked { here: move here, elsewhere, first: move first }
     } catch {
         std.json.Bad { .. } => .Failed { why: "blood check gave unexpected output" },
     }
