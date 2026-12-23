@@ -10,7 +10,8 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 ## Layout
 
 - `stafr/`: the widget library. No file system access or process spawning.
-- `editor/`: the binary, with files, compiler checks and key bindings.
+- `editor/`: the binary, with files, compiler checks, key bindings and Blood's colours.
+- `example/`: the README's example. `just gate` checks that both are the same.
 - `docs/DESIGN.md`: measurements and decisions. `docs/UPSTREAM.md`: problems in Blood or tui.
 
 ## Rules

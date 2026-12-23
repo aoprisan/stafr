@@ -22,11 +22,12 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let config = tui.RunConfig { mouse: false, title: "stafr" }
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
     let state = move app
     let wake = terminal.WakeChannel.open()
+    let caps = terminal.caps_from_env()
     let waker = wake.waker()
     let inbox = std.sync.Channel.unbounded<Msg>()
     let requests = std.sync.Channel.unbounded<Request>()
@@ -44,6 +45,9 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
             { mut a, event, rx =>
                 let action = a.on_event(event, rx)
                 if a.request.take() is .Some(request) { let _ = requests.try_send(request) }
+                if a.to_clipboard.take() is .Some(text) {
+                    if !copy_out(terminal.clip_seq_for(text, caps.mux)) { a.note = "Only copied for Ctrl-V here" }
+                }
                 action
             },
         )
@@ -55,4 +59,11 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     let _ = std.sync.Channel.into_vec(move inbox)
     terminal.WakeChannel.close(move wake)
     code.to_u8()
+}
+
+/// Sends the terminal a request to put text on its clipboard. Returns false if that failed. The
+/// terminal never says whether it did it.
+priv fn copy_out(sequence: str) -> bool needs { std.sys.Stdio } {
+    if sequence == "" { return false }
+    try { std.sys.Stdio.write_out(sequence)?; true } catch { std.sys.IoError { .. } => false }
 }

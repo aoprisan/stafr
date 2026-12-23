@@ -12,7 +12,7 @@ pub struct Problem {
 
 /// A problem at bytes `start..end` of the text. Both are the same if there is nothing to mark.
 @derive(std.Eq, std.Show)
-struct Spot {
+priv struct Spot {
     start: u64
     end: u64
     message: str
@@ -20,7 +20,7 @@ struct Spot {
 
 /// Bytes `at..at + deleted` of the old text became `inserted` other bytes.
 @derive(std.Eq, std.Show, Copy)
-struct Change { at: u64, deleted: u64, inserted: u64 }
+priv struct Change { at: u64, deleted: u64, inserted: u64 }
 
 /// A single change that turns `old` into `new`, starting and ending between characters.
 priv fn change_between(old: str, new: str) -> Change {
@@ -79,32 +79,15 @@ priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || 
 /// Whether a spot touches the line `from..to`.
 priv fn touches(s: Spot, from: u64, to: u64) -> bool { s.start <= to && (s.end > from || s.start >= from) }
 
-priv fn row_has_problem(e: Editor, row: u64) -> bool {
+priv fn row_has_problem<H: Highlighter>(e: Editor<H>, row: u64) -> bool {
     let to = line_end(e.text, e.starts, row)
     for s in e.spots { if touches(s, e.starts[row], to) { return true } }
     false
 }
 
-/// Splits the marks of the line `from..to` where a spot starts or ends, and flags those inside.
-priv fn flag_marks(mut marks: Vec<Mark>, spots: Vec<Spot>, from: u64, to: u64) {
-    for s in spots {
-        if s.start >= to || s.end <= from { continue }
-        let a = std.num.max<u64>(s.start, from) - from
-        let b = std.num.min<u64>(s.end, to) - from
-        let old = std.mem.take(mut marks)
-        for m in old {
-            let cut = std.num.min<u64>(std.num.max<u64>(a, m.start), m.end)
-            let stop = std.num.min<u64>(std.num.max<u64>(b, m.start), m.end)
-            if cut > m.start { marks.push(Mark { start: m.start, end: cut, kind: m.kind, problem: m.problem }) }
-            if stop > cut { marks.push(Mark { start: cut, end: stop, kind: m.kind, problem: true }) }
-            if m.end > stop { marks.push(Mark { start: stop, end: m.end, kind: m.kind, problem: m.problem }) }
-        }
-    }
-}
-
 /// Replaces the problems. Their positions are in `text`, which may be older than the editor's text:
 /// they are moved past what changed since, and left out where the text was deleted.
-pub fn Editor.set_problems(mut e: Editor, text: str, problems: Vec<Problem>) {
+pub fn Editor.set_problems<H: Highlighter>(mut e: Editor<H>, text: str, problems: Vec<Problem>) {
     let starts: Vec<u64> = []
     index_lines(text, mut starts)
     e.spots.clear()
@@ -125,10 +108,10 @@ pub fn Editor.set_problems(mut e: Editor, text: str, problems: Vec<Problem>) {
     }
 }
 
-pub fn Editor.problem_count(e: Editor) -> u64 { e.spots.len() }
+pub fn Editor.problem_count<H: Highlighter>(e: Editor<H>) -> u64 { e.spots.len() }
 
 /// The message for the caret's line: the last problem up to the caret, or the line's first.
-pub fn Editor.problem_here(e: Editor) -> Option<str> {
+pub fn Editor.problem_here<H: Highlighter>(e: Editor<H>) -> Option<str> {
     let row = caret_row(e)
     let from = e.starts[row]
     let to = line_end(e.text, e.starts, row)
@@ -140,7 +123,7 @@ pub fn Editor.problem_here(e: Editor) -> Option<str> {
 }
 
 /// Moves to the next problem after the caret, or the first. Returns false if there are none.
-pub fn Editor.next_problem(mut e: Editor) -> bool {
+pub fn Editor.next_problem<H: Highlighter>(mut e: Editor<H>) -> bool {
     if e.spots.len() == 0 { return false }
     let to = e.spots[0].start
     for s in e.spots { if s.start > e.caret() { to = s.start; break } }
@@ -149,7 +132,7 @@ pub fn Editor.next_problem(mut e: Editor) -> bool {
 }
 
 /// Moves to the last problem before the caret, or the last. Returns false if there are none.
-pub fn Editor.previous_problem(mut e: Editor) -> bool {
+pub fn Editor.previous_problem<H: Highlighter>(mut e: Editor<H>) -> bool {
     if e.spots.len() == 0 { return false }
     let to = e.spots[e.spots.len() - 1].start
     for i in 0..e.spots.len() { if e.spots[i].start < e.caret() { to = e.spots[i].start } }

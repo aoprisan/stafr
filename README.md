@@ -2,13 +2,94 @@
 
 A small terminal code editor for [Blood](https://github.com/anomalyco/blood), written in Blood. Its main purpose is a reusable code editor widget for Blood's `tui` package.
 
-**Status:** Phase 2. It edits and highlights files and shows compiler errors. Selection and search come next. The widget's API will still change.
+**Status:** early, version 0.1. It works, but the widget's API may still change.
 
 You need Blood 0.0.20, Clang 16 or newer, and [just](https://just.systems).
 
 ```sh
 just run FILE  # build and open a file
 just gate      # check, lint, test and build
+```
+
+## Use the widget
+
+The `stafr` package draws the editor and handles its keys. It can't open files or start programs. You bring the event loop, and the colours if you want any. This is a whole program, also in [example/main.blood](example/main.blood):
+
+```blood
+/// A code editor in a terminal, with its own colours for a small language.
+namespace example
+
+/// Colours `#` comments. A language with comments over several lines would remember here whether
+/// it is inside one.
+@derive(Copy)
+struct Hash {}
+
+impl stafr.Highlighter for Hash {
+    fn line(h: Hash, text: view str, mut out: Vec<stafr.Mark>) -> Hash {
+        let start = std.text.find(text, "#") ?? text.len()
+        out.push(stafr.Mark { start, end: text.len(), kind: .Comment })
+        h
+    }
+}
+
+@derive(Copy)
+enum Msg { Nothing }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let editor = stafr.Editor.new("# Type here. Ctrl-Q quits.\nname = \"ț 🛒\"\n", Hash {})
+        let config = tui.RunConfig { mouse: false }
+        let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        let inbox = std.sync.Channel.new<Msg>(1)
+        let code = tui.run(
+            mut rt, mut editor, config, wake, inbox,
+            { mut e, mut v => stafr.editor(mut v, "code", mut e, v.width().to_u64(), v.height().to_u64()) },
+            { mut _e, move _msg => tui.Action.None },
+            { mut e, event, bytes => on_event(mut e, event, bytes) },
+        )
+        let _ = std.sync.Channel.into_vec(move inbox)
+        terminal.WakeChannel.close(move wake)
+        code.to_u8()
+    }
+}
+
+fn on_event(mut e: stafr.Editor<Hash>, event: terminal.Event, bytes: [u8]) -> tui.Action {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            if code == 'q' && mods == terminal.MOD_CTRL { return .Quit }
+            let _ = e.handle_key(tui.KeyEvent { code, mods, kind })
+            .Redraw
+        },
+        .Paste { span } => {
+            let from = span.off.to_u64()
+            e.paste(bytes[from..from + span.len.to_u64()])
+            .Redraw
+        },
+        _ => .None,
+    }
+}
+```
+
+What you can call on an `Editor`:
+
+| For | Functions |
+|---|---|
+| Text | `text`, `insert`, `paste`, `line_count` |
+| Caret | `caret`, `position`, `goto`, `goto_line` |
+| Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
+| Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number` |
+| Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
+| Keys | `handle_key` |
+
+- **Clipboard:** the widget doesn't touch it. Your program binds the keys and passes on `selected_text()` or `cut()`.
+- **Colours for a language:** implement `Highlighter`, as the example does. `line` gets one line and returns the state for the next one. [editor/colours.blood](editor/colours.blood) wraps Blood's own `syntax` package this way. For no colours, pass `stafr.Plain {}`.
+- **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` as the last argument of `stafr.editor`.
+
+To add it to your project, for Blood 0.0.20:
+
+```sh
+blood pkg add github:aoprisan/stafr --branch main --path stafr --caps .Env --allow-ffi
 ```
 
 ## Keys
@@ -19,6 +100,11 @@ just gate      # check, lint, test and build
 | Ctrl-Q | Quit. Asks first if there are unsaved changes. |
 | F8 or Ctrl-N | Next error |
 | Shift-F8 or Ctrl-P | Previous error |
+| Shift with an arrow, Home, End or Page key | Select |
+| Ctrl-A | Select all |
+| Ctrl-C, Ctrl-X, Ctrl-V | Copy, cut, paste |
+| Ctrl-F | Find, ignoring case. Enter or Down goes to the next match, Shift-Enter or Up to the previous one. |
+| Ctrl-G | Go to a line, such as `12` or `12:5` |
 | Ctrl-Z, Ctrl-Y | Undo, redo |
 | Tab | Insert 4 spaces |
 | Home, End | Start or end of the line |
@@ -26,6 +112,8 @@ just gate      # check, lint, test and build
 | Page Up, Page Down | Move by a screen |
 | Ctrl-Left, Ctrl-Right | Move by a word |
 | Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end |
+
+Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not every terminal allows it, and tmux needs `set -g allow-passthrough on`. Ctrl-V pastes what you last copied in `stafr`. For text from other programs, use your terminal's own paste key.
 
 ## Errors
 
@@ -35,5 +123,6 @@ After a save, lines with errors get a red `!` in the gutter, and the word or str
 
 - `stafr/`: the widget
 - `editor/`: the program
+- `example/`: the example above
 - [docs/DESIGN.md](docs/DESIGN.md): decisions and measurements
 - [docs/UPSTREAM.md](docs/UPSTREAM.md): problems found in Blood and `tui`

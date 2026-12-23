@@ -1,7 +1,8 @@
 /// Draws an `Editor` into a `tui.View`.
 namespace stafr
 
-/// Colours for one light or dark ground.
+/// Colours for one light or dark ground. Selected and found text is drawn in the terminal's own text
+/// colour, so `selection` and `found` only have to suit that.
 @derive(Copy)
 pub struct Palette {
     pub gutter: tui.Color
@@ -15,6 +16,8 @@ pub struct Palette {
     pub attribute: tui.Color
     pub function: tui.Color
     pub problem: tui.Color
+    pub selection: tui.Color
+    pub found: tui.Color
 }
 
 pub const DARK: Palette = Palette {
@@ -29,6 +32,8 @@ pub const DARK: Palette = Palette {
     attribute: tui.Color.hex(0x56B6C2),
     function: tui.Color.hex(0x61AFEF),
     problem: tui.Color.hex(0xFF6B70),
+    selection: tui.Color.hex(0x264F78),
+    found: tui.Color.hex(0x594300),
 }
 
 pub const LIGHT: Palette = Palette {
@@ -43,6 +48,8 @@ pub const LIGHT: Palette = Palette {
     attribute: tui.Color.hex(0x0A7285),
     function: tui.Color.hex(0x2F60D0),
     problem: tui.Color.hex(0xC4001A),
+    selection: tui.Color.hex(0xB9D3FA),
+    found: tui.Color.hex(0xFFE58A),
 }
 
 pub fn Palette.of(p: Palette, kind: Kind) -> tui.Color {
@@ -74,9 +81,9 @@ priv fn follow(mut first: u64, at: u64, size: u64) {
 
 /// Draws the gutter and the visible lines in `width` by `height` cells, scrolled to the caret.
 /// `key` names the input for focus. The view needs the size because the widget only declares what
-/// fits, and `tui` lays out after that.
-pub fn editor<Msg>(mut v: tui.View<Msg>, key: str, mut e: Editor, width: u64, height: u64) {
-    let palette = palette_for<Msg>(v)
+/// fits, and `tui` lays out after that. Without `colours`, it follows the terminal's ground.
+pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor<H>, width: u64, height: u64, colours: Option<Palette> = .None) {
+    let palette = colours ?? palette_for<Msg>(v)
     let gutter = gutter_width(e.starts.len())
     let columns = if width > gutter { width - gutter } else { 1 }
     let rows = std.num.max<u64>(height, 1)
@@ -98,13 +105,11 @@ pub fn editor<Msg>(mut v: tui.View<Msg>, key: str, mut e: Editor, width: u64, he
         if r > e.top { e.shown.push("\n") }
         let start = e.shown.len()
         mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
-        let to = line_end(e.text, e.starts, r)
-        flag_marks(mut e.marks, e.spots, e.starts[r], to)
-        let filled = push_line(e.text, e.starts[r], to, e.left, columns, e.method, e.marks, mut e.shown, mut e.runs)
+        let filled = push_line(mut e, r, columns)
         if r == row {
             let padding = e.shown.len()
             push_spaces(mut e.shown, columns - filled)
-            push_run(mut e.runs, padding, e.shown.len(), .Plain, false)
+            push_run(mut e.runs, Run { start: padding, end: e.shown.len() })
             line_from = start
             line_to = e.shown.len()
         }
@@ -127,10 +132,11 @@ pub fn editor<Msg>(mut v: tui.View<Msg>, key: str, mut e: Editor, width: u64, he
         })
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to
-            if !current && !run.problem && run.kind is .Plain { continue }
+            let marked = run.selected || run.found
+            if !current && !run.problem && !marked && run.kind is .Plain { continue }
             v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), tui.Style {
-                foreground: if run.problem { palette.problem } else { palette.of(run.kind) },
-                background: if current { palette.current_line } else { tui.Color.default() },
+                foreground: if marked { tui.Color.default() } else if run.problem { palette.problem } else { palette.of(run.kind) },
+                background: if run.selected { palette.selection } else if run.found { palette.found } else if current { palette.current_line } else { tui.Color.default() },
                 bold: run.kind is .Keyword,
                 underline: run.problem,
             })

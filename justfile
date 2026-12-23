@@ -13,13 +13,18 @@ test:
 
 # Naming the packages leaves out advice about dependencies.
 lint:
-    blood lint stafr editor
+    blood lint stafr editor example
 
 build:
     mkdir -p bin
     blood build editor.main -o bin/stafr --release
+    blood build example.main -o bin/example
+
+# The README must show the example exactly as it is compiled.
+readme:
+    diff <(sed -n '/^```blood$/,/^```$/p' README.md | sed '1d;$d') example/main.blood
 
 run FILE: build
     ./bin/stafr {{quote(FILE)}}
 
-gate: check lint test build
+gate: check lint test build readme

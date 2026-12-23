@@ -47,57 +47,84 @@ priv fn byte_at_cell(text: str, from: u64, to: u64, want: u64, method: ui.tokens
     at
 }
 
-/// Adds the part of line `from..to` in cells `left..left + width` to `shown`, and its colours to
-/// `runs` as byte ranges of `shown`. Returns how many cells it filled.
-priv fn push_line(
-    text: str,
-    from: u64,
-    to: u64,
-    left: u64,
-    width: u64,
-    method: ui.tokens.WidthMethod,
-    marks: Vec<Mark>,
-    mut shown: str,
-    mut runs: Vec<Mark>,
-) -> u64 {
+/// Bytes `start..end` of the shown text and how they look.
+@derive(std.Eq, Copy)
+priv struct Run {
+    start: u64
+    end: u64
+    kind: Kind = .Plain
+    problem: bool = false
+    /// Matches the search.
+    found: bool = false
+    selected: bool = false
+}
+
+/// Adds the part of line `row` in cells `e.left..e.left + width` to `e.shown`, and how it looks to
+/// `e.runs`. Expects the line's marks in `e.marks`. Returns how many cells it filled.
+priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64 {
+    let from = e.starts[row]
+    let to = line_end(e.text, e.starts, row)
+    let selection = e.selection() ?? Range { start: 0, end: 0 }
+    let spots: Vec<Range> = []
+    for s in e.spots { if s.start < to && s.end > from { spots.push(Range { start: s.start, end: s.end }) } }
+    let left = e.left
     let right = left + width
     let at = from
     let col = 0u64
     let filled = 0u64
     let m = 0u64
+    let f = first_ending_after(e.matches, from)
     while at < to && col < right {
-        let g = glyph_at(text, at, to, col, method)
-        while m < marks.len() && from + marks[m].end <= at { m += 1 }
-        let (kind, problem) = if m < marks.len() { (marks[m].kind, marks[m].problem) } else { (Kind.Plain, false) }
-        let start = shown.len()
+        let g = glyph_at(e.text, at, to, col, e.method)
+        while m < e.marks.len() && from + e.marks[m].end <= at { m += 1 }
+        while f < e.matches.len() && e.matches[f].end <= at { f += 1 }
+        let start = e.shown.len()
         let after = col + g.width
-        if col >= left && after <= right && text.byte(at) != '\t' {
-            if g.hidden { shown.push(HIDDEN) } else { shown.push(text[at..g.end]) }
+        if col >= left && after <= right && e.text.byte(at) != '\t' {
+            if g.hidden { e.shown.push(HIDDEN) } else { e.shown.push(e.text[at..g.end]) }
             filled += g.width
         } else {
             // A tab, or a wide character cut by the edge: fill the cells in view with spaces.
             let a = std.num.max<u64>(col, left)
             let b = std.num.min<u64>(after, right)
             if b > a {
-                push_spaces(mut shown, b - a)
+                push_spaces(mut e.shown, b - a)
                 filled += b - a
             }
         }
-        push_run(mut runs, start, shown.len(), kind, problem)
+        let problem = false
+        for s in spots { if s.start <= at && at < s.end { problem = true } }
+        push_run(mut e.runs, Run {
+            start,
+            end: e.shown.len(),
+            kind: if m < e.marks.len() { e.marks[m].kind } else { Kind.Plain },
+            problem,
+            found: f < e.matches.len() && e.matches[f].start <= at,
+            selected: selection.start <= at && at < selection.end,
+        })
         col = after
         at = g.end
+    }
+    // A selected line break shows as one selected space.
+    if filled < width && col >= left && selection.start <= to && to < selection.end {
+        let start = e.shown.len()
+        push_spaces(mut e.shown, 1)
+        push_run(mut e.runs, Run { start, end: start + 1, selected: true })
+        filled += 1
     }
     filled
 }
 
-priv fn push_run(mut runs: Vec<Mark>, start: u64, end: u64, kind: Kind, problem: bool) {
-    if end == start { return }
+/// Adds a run, joining it to the last one if they look the same.
+priv fn push_run(mut runs: Vec<Run>, run: Run) {
+    if run.end == run.start { return }
     let n = runs.len()
-    if n > 0 && runs[n - 1].end == start && runs[n - 1].kind == kind && runs[n - 1].problem == problem {
-        runs[n - 1].end = end
-    } else {
-        runs.push(Mark { start, end, kind, problem })
+    if n > 0 && runs[n - 1].end == run.start {
+        let last = runs[n - 1]
+        let joined = Run { start: last.start, ..run }
+        if joined == (Run { end: run.end, ..last }) { runs[n - 1] = joined; return }
     }
+    runs.push(run)
 }
 
 priv fn push_spaces(mut out: str, count: u64) {

@@ -9,7 +9,8 @@ Package {
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "ui.doc", source: .Blood, caps: [] },
         Dep { name: "ui.tokens", source: .Blood, caps: [] },
-        Dep { name: "syntax", source: .Blood, caps: [] },
+    ]
+    test_deps: [
         Dep { name: "verify", source: .Blood, caps: [], allow_ffi: true },
     ]
     ffi: Ffi {}

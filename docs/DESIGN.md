@@ -118,7 +118,44 @@ The whole program at 120 by 40 in a release build, typical of three runs. "Jump"
 - Syntax errors and unknown names hide type errors until they are fixed, so the count can go up after a fix.
 - Two rows above the status bar hold the message while the file has errors. They stay on lines without errors, so the text doesn't jump. A message longer than two rows is cut off.
 
-## For later phases
+## Phase 3: the widget
 
-- Phase 3: highlighting comes from a language name for now. It has to become something the caller supplies.
-- `tui.run` quits on Ctrl-C unless the app handles it. Ctrl-C shows a hint for now and is free for copy in Phase 3.
+### Selection
+
+- `TextInputState` has no selection, so `Editor` keeps an anchor byte, and the selection runs from there to the caret. Any edit drops it, undo included.
+- Typing, Enter, Tab, deleting and pasting replace the selection with one `replace_range`, so one undo brings it back.
+- Selected and found text uses the terminal's own text colour. Syntax colours, comments above all, are too faint on the selection colours to read well.
+- A selected line break shows as one selected space, so empty lines in a selection are visible.
+
+### Clipboard
+
+- The widget only gives out text. The program sends it to the terminal with OSC 52, which works over SSH but which some terminals ignore, and there is no way to find out. So Ctrl-V pastes the program's own last copy. Text from other programs comes in through the terminal's paste.
+
+### Search
+
+- It ignores case for all letters with a one-to-one lowercase form, so `ț` finds `Ț`. It doesn't ignore accents: `tara` doesn't find `țara`.
+- Matches are found again after each edit while a search is on. The program's search box ends the search when it closes.
+- The search box is a `tui` overlay, because an overlay takes the focus and gives it back. Disabling the editor's input would move the focus too, but `tui` draws a disabled input without its colours.
+
+### Highlighting
+
+- `Highlighter` is a trait with one function: from a line and the state before it, give marks and the state after it. The editor keeps one state per line, so an edit only repeats the work below it. That needs no knowledge of the language.
+- `Editor` has the highlighter as a type parameter, so calls are direct and a state can be any small value.
+- The editor puts a careless highlighter's marks right: it fills gaps, drops overlaps and never splits a character. A property test covers this.
+- The Blood colours moved to the program. The widget no longer depends on `syntax`.
+
+### Example
+
+`example/main.blood` is compiled and tested by `just gate`, which also checks that the README shows the same text. CI runs `just gate`.
+
+### Speed
+
+The widget alone at 120 by 40 in a release build, without syntax colours, typical of three runs. Every line has four matches of `t` and one of `ț`.
+
+| Lines | Redraw | Redraw with matches | Find `t` | Find `ț` |
+|--:|--:|--:|--:|--:|
+| 100 | 0.09 ms | 0.11 ms | 0.01 ms | 0.04 ms |
+| 2,000 | 0.09 ms | 0.11 ms | 0.09 ms | 0.9 ms |
+| 10,000 | 0.09 ms | 0.11 ms | 0.46 ms | 4.5 ms |
+
+A search with letters outside ASCII is about ten times slower, because it decodes every character. That is still fast enough to run on each key.

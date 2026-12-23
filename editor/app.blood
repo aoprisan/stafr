@@ -11,12 +11,28 @@ pub enum Question {
     Overwrite { then_quit: bool }
 }
 
+/// What is being typed in the status bar.
+@derive(std.Eq, Copy)
+pub enum Prompt {
+    None
+    /// Text to find. `from` is where the caret was, so the search starts over there as the text changes.
+    Find { from: u64 }
+    /// A line, or `line:column`, to go to.
+    Line
+}
+
 pub struct App {
     pub file: File
-    pub editor: stafr.Editor
+    pub editor: stafr.Editor<Colours>
     /// The text as last loaded or saved.
     priv saved: str
     pub question: Question
+    pub prompt: Prompt = .None
+    priv entry: tui.TextInputState = tui.TextInputState.single_line()
+    /// The last text copied or cut here, for Ctrl-V.
+    priv copied: str = ""
+    /// Text for the terminal's clipboard. The program sends it on.
+    pub to_clipboard: Option<str> = .None
     /// A message shown until the next key.
     pub note: str
     /// The check that is wanted next. The program hands it to the checker.
@@ -30,7 +46,7 @@ pub struct App {
 pub fn App.new(move file: File, move text: str) -> App {
     let note = if file.is_new() { "New file" } else { "" }
     let language = if file.name.ends_with(".blood") { "blood" } else { "" }
-    App { file: move file, editor: stafr.Editor.new(text.clone(), language), saved: move text, question: .None, note }
+    App { file: move file, editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
 }
 
 pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
@@ -46,7 +62,7 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
             if a.question is .None {
                 a.note = ""
                 let from = span.off.to_u64()
-                a.editor.paste(rx[from..from + span.len.to_u64()])
+                a.paste(rx[from..from + span.len.to_u64()])
             }
             .Redraw
         },
@@ -58,6 +74,15 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if !(a.question is .None) { return a.answer(key) }
     a.note = ""
     let ctrl = key.mods == terminal.MOD_CTRL
+    if ctrl && key.code == 'v' {
+        a.paste(a.copied.clone())
+        return .Redraw
+    }
+    if !(a.prompt is .None) {
+        // Saving and quitting work as usual.
+        if !(ctrl && (key.code == 's' || key.code == 'q')) { a.on_prompt_key(key); return .Redraw }
+        a.close_prompt()
+    }
     if ctrl && key.code == 's' { return a.save(false, false) }
     if ctrl && key.code == 'q' {
         if !a.modified() { return .Quit }
@@ -73,12 +98,81 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         if !a.editor.previous_problem() { a.note = "No errors to go to" }
         return .Redraw
     }
-    if ctrl && key.code == 'c' {
-        a.note = "Ctrl-Q quits"
+    if ctrl && (key.code == 'c' || key.code == 'x') {
+        let text = a.editor.selected_text()
+        if text == "" {
+            a.note = "Nothing is selected. Ctrl-Q quits"
+            return .Redraw
+        }
+        if key.code == 'x' { let _ = a.editor.cut() }
+        a.note = if key.code == 'x' { "Cut" } else { "Copied" }
+        a.copied = text.clone()
+        a.to_clipboard = .Some(move text)
+        return .Redraw
+    }
+    if ctrl && key.code == 'f' {
+        let selected = a.editor.selection()
+        let text = a.editor.selected_text()
+        a.prompt = .Find { from: if selected is .Some(s) { s.start } else { a.editor.caret() } }
+        a.entry = tui.TextInputState.single_line().with_text(if std.text.contains(text, "\n") { "" } else { text })
+        a.find()
+        return .Redraw
+    }
+    if ctrl && key.code == 'g' {
+        a.prompt = .Line
+        a.entry = tui.TextInputState.single_line()
         return .Redraw
     }
     let _ = a.editor.handle_key(key)
     .Redraw
+}
+
+/// Pastes into the prompt if one is open, else into the text.
+priv fn App.paste(mut a: App, bytes: [u8]) {
+    if a.prompt is .None { a.editor.paste(bytes); return }
+    let _ = a.entry.paste(std.text.from_utf8_lossy(bytes))
+    a.find()
+}
+
+priv fn App.close_prompt(mut a: App) {
+    a.prompt = .None
+    a.editor.search("")
+}
+
+/// Looks for what is in the prompt, if it is a search.
+priv fn App.find(mut a: App) {
+    if a.prompt is .Find { from } { let _ = a.editor.find(a.entry.text(), from) }
+}
+
+priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) {
+    if key.code == terminal.KEY_ESCAPE { a.close_prompt(); return }
+    let finding = a.prompt is .Find { .. }
+    let enter = key.code == terminal.KEY_ENTER
+    if finding && (key.code == terminal.KEY_DOWN || (enter && key.mods == 0)) {
+        let _ = a.editor.find_next()
+    } else if finding && (key.code == terminal.KEY_UP || (enter && key.mods == terminal.MOD_SHIFT)) {
+        let _ = a.editor.find_previous()
+    } else if enter {
+        if parse_place(a.entry.text()) is .Some((line, column)) {
+            a.editor.goto_line(line, column)
+            a.close_prompt()
+        } else {
+            a.note = "Type a line number, such as 12 or 12:5"
+        }
+    } else {
+        let before = a.entry.rev()
+        let _ = a.entry.handle_key(key)
+        if a.entry.rev() != before { a.find() }
+    }
+}
+
+/// Reads `line` or `line:column`.
+priv fn parse_place(text: str) -> Option<(u64, u64)> {
+    let trimmed = std.text.trim(text)
+    let colon = std.text.find(trimmed, ":") ?? trimmed.len()
+    let line = std.text.parse_u64(trimmed[0..colon]) ?? 0
+    let column = if colon == trimmed.len() { 1 } else { std.text.parse_u64(trimmed[colon + 1..trimmed.len()]) ?? 0 }
+    if line == 0 || column == 0 { .None } else { .Some((line, column)) }
 }
 
 priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
@@ -161,9 +255,20 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     v.col(tui.Box.fill()) { v =>
         let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
         let rows = if height > 1 { height - 1 - messages } else { 1 }
-        stafr.editor<Msg>(mut v, "code", mut a.editor, width, rows)
+        stafr.editor(mut v, "code", mut a.editor, width, rows)
         if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
         draw_status(mut v, a)
+    }
+    // An overlay takes the focus from the text and gives it back.
+    if a.question is .None && !(a.prompt is .None) {
+        v.overlay("status", tui.Overlay {
+            background: v.theme().raised,
+            width: tui.Sizing.fixed(v.width()),
+            height: tui.Sizing.fixed(1),
+            anchor: .Absolute,
+            offset_y: height.to_i16() - 1,
+            backdrop: false,
+        }) { v => draw_prompt(mut v, mut a) }
     }
 }
 
@@ -192,5 +297,23 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
             if a.check_state != "" { v.text(a.check_state) }
             v.text("Ln $line, Col $column")
         }
+    }
+}
+
+priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
+    let finding = a.prompt is .Find { .. }
+    let hint = if !finding {
+        "Enter: go, Esc: close"
+    } else if a.entry.is_empty() {
+        "Esc: close"
+    } else if a.editor.match_count() == 0 {
+        "No matches, Esc: close"
+    } else {
+        "${a.editor.match_number()} of ${a.editor.match_count()}, Up/Down: move, Esc: close"
+    }
+    v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }) { v =>
+        v.text(if finding { "Find:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        tui.text_input(mut v, "prompt", mut a.entry, "")
+        v.text(if a.note != "" { a.note } else { hint })
     }
 }

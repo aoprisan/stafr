@@ -436,3 +436,97 @@ test "a missing compiler is reported, not fatal" {
         assert results.len() == 1 && results[0].starts_with("can't run no-such-stafr-compiler: ")
     }
 }
+
+test "colours each kind of Blood code" {
+    provide { std.sys.MemFs } {
+        put("/a.blood", "@inline fn go(x: u8) {\n  \"ăț 🛒\" 12 // 🎉\n\"\"\"\nfn\n\"\"\"")?
+        let r = open_rig("/a.blood")?
+        let want = [(3u64, 0u64, stafr.Kind.Attribute), (11, 0, .Keyword), (14, 0, .Function), (20, 0, .Type), (5, 1, .String), (13, 1, .Number), (16, 1, .Comment), (3, 3, .String)]
+        for (col, row, kind) in want { assert terminal.cell_style(r.term.rt.grid, col, row).fg == stafr.DARK.of(kind).to_term() }
+    }
+}
+
+const SHIFT_RIGHT: str = "\u{1b}[1;2C"
+const UP: str = "\u{1b}[A"
+const CTRL_F: str = "\u{6}"
+const CTRL_G: str = "\u{7}"
+const CTRL_V: str = "\u{16}"
+const CTRL_X: str = "\u{18}"
+
+test "copies, cuts and pastes" {
+    provide { std.sys.MemFs } {
+        put("/a", "șț🛒")?
+        let r = open_rig("/a")?
+        r.send(CTRL_X)
+        assert shows(r, "Nothing is selected") && r.app.to_clipboard is .None
+        r.send("$SHIFT_RIGHT$SHIFT_RIGHT")
+        r.send(CTRL_C)
+        assert shows(r, "Copied") && r.app.to_clipboard.take() == .Some("șț") && r.app.editor.text() == "șț🛒"
+        r.send(CTRL_X)
+        assert r.app.to_clipboard.take() == .Some("șț") && r.app.editor.text() == "🛒"
+        r.send("$CTRL_V$CTRL_V")
+        assert r.app.editor.text() == "șțșț🛒"
+    }
+}
+
+test "finds as you type, and leaves the text alone" {
+    provide { std.sys.MemFs } {
+        let text = "Țar\nțara\nab țar"
+        put("/a", text)?
+        let r = open_rig("/a")?
+        r.send(CTRL_F)
+        assert r.bar().starts_with(" Find:")
+        r.send("țar")
+        assert shows(r, "1 of 3") && r.app.editor.position() == (1, 4)
+        assert r.term.rt.grid.cursor_row == BAR && r.term.rt.grid.cursor_col == 10
+        assert terminal.cell_style(r.term.rt.grid, 3, 0).bg == stafr.DARK.selection.to_term()
+        r.send("a")
+        assert shows(r, "1 of 1") && r.app.editor.position() == (2, 5)
+        r.send("\u{7f}")
+        assert shows(r, "1 of 3")
+        r.send("\r")
+        assert shows(r, "2 of 3")
+        r.send("$UP$UP")
+        assert shows(r, "3 of 3")
+        r.send("q")
+        assert shows(r, "No matches") && r.app.editor.caret() == 0
+        r.send("\u{7f}")
+        r.send(ESC)
+        assert r.term.rt.grid.cursor_row == 0
+        assert r.bar().starts_with(" /a ") && r.app.editor.selected_text() == "Țar" && r.app.editor.match_count() == 0
+        assert r.app.editor.text() == text
+        // The selection becomes the next search.
+        r.send(CTRL_F)
+        assert shows(r, "Țar") && shows(r, "1 of 3")
+        r.send(CTRL_S)
+        assert shows(r, "Saved") && r.app.prompt is .None
+    }
+}
+
+test "pastes into the prompt" {
+    provide { std.sys.MemFs } {
+        put("/a", "x ț")?
+        let r = open_rig("/a")?
+        r.send(CTRL_F)
+        r.send("\u{1b}[200~ț\u{1b}[201~")
+        assert shows(r, "1 of 1") && r.app.editor.text() == "x ț"
+    }
+}
+
+test "goes to a line" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\nțar\ntrei")?
+        let r = open_rig("/a")?
+        r.send(CTRL_G)
+        assert r.bar().starts_with(" Go to line:")
+        r.send("x\r")
+        assert shows(r, "Type a line number") && r.app.prompt is .Line
+        r.send("\u{7f}2:3\r")
+        assert r.app.prompt is .None && r.app.editor.position() == (2, 3)
+        r.send(CTRL_G)
+        r.send("3\r")
+        assert r.app.editor.position() == (3, 1)
+        r.send("$CTRL_G$CTRL_Q")
+        assert r.quit
+    }
+}

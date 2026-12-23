@@ -50,3 +50,17 @@ assert input.text() == "onetwo"
 ```
 
 xterm and tmux send the line breaks of a bracketed paste as `\r`, so a pasted block arrives as one line. `paste` also turns each tab into one space, which breaks indentation. stafr converts both before calling `paste`. **Suggested fix:** turn `\r\n` and `\r` into `\n` in a multi-line input.
+
+## 8. `from {}` on a trait function is ignored for a `str` argument that is a slice
+
+A trait function that says its result borrows nothing is still treated as borrowing its argument:
+
+```blood
+pub trait Name { fn name(h: Self, text: str) -> str from {} }
+
+pub fn size<H: Name>(h: H, text: str) -> u64 { h.name(text[0..1]).len() }
+```
+
+`blood check` rejects the call with `view_escapes: borrowed view`, and its hint says to add the `from {}` that is already there. It accepts `h.name(text)`. It also accepts the slice if the parameter is `text: view str`.
+
+**In `stafr`:** `Highlighter.line` takes a `view str`, which is what it gets anyway.

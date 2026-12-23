@@ -1,0 +1,32 @@
+/// Blood's colours, from its own `syntax` package.
+namespace editor
+
+@derive(Copy)
+pub struct Colours { lexer: syntax.Lexer }
+
+/// `language` is a name that `syntax` knows, such as "blood". Any other name gives plain text.
+pub fn colours_for(language: str) -> Colours { Colours { lexer: syntax.start(language) } }
+
+impl stafr.Highlighter for Colours {
+    fn line(c: Colours, text: view str, mut out: Vec<stafr.Mark>) -> Colours {
+        let lexer = c.lexer
+        let spans: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, text, mut spans)
+        for s in spans { out.push(stafr.Mark { start: s.start, end: s.end, kind: kind_of(s.tone, text, s.start) }) }
+        Colours { lexer }
+    }
+}
+
+/// The lexer calls `@derive` a keyword.
+priv fn kind_of(tone: syntax.Tone, line: str, start: u64) -> stafr.Kind {
+    match tone {
+        .Keyword => if line.byte(start) == '@' { .Attribute } else { .Keyword },
+        .Type => .Type,
+        .StringLit => .String,
+        .Number => .Number,
+        .Comment => .Comment,
+        .Function => .Function,
+        .Constant => .Constant,
+        _ => .Plain,
+    }
+}
