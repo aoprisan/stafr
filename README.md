@@ -76,9 +76,10 @@ What you can call on an `Editor`:
 
 | For | Functions |
 |---|---|
-| Text | `text`, `insert`, `paste`, `line_count` |
+| Text | `text`, `set_text`, `insert`, `paste`, `line_count` |
 | Caret | `caret`, `position`, `goto`, `goto_line` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
+| Words | `complete` |
 | Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines` |
 | Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
@@ -103,7 +104,8 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 
 | Key | Does |
 |---|---|
-| Ctrl-S | Save, then run `blood check` in the background. Asks first if the file changed on disk. |
+| Ctrl-S | Save, then run `blood check` in the background. If the file changed on disk, asks whether to overwrite it or load it. |
+| Ctrl-L | Load the file from disk again. Undo brings your text back. |
 | Ctrl-Q | Quit. Asks first if there are unsaved changes. |
 | F8 or Ctrl-N | Next error |
 | Shift-F8 or Ctrl-P | Previous error |
@@ -115,6 +117,7 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Tab, Shift-Tab | Indent or unindent the selected lines. Without a selection, Tab inserts four spaces. |
 | Alt-Up, Alt-Down | Move the line, or the selected lines |
 | Ctrl-D | Duplicate the line, or the selected lines |
+| Ctrl-Space, Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
 | Ctrl-] | Go to the matching bracket |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |

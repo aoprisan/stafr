@@ -201,11 +201,11 @@ test "works in very small sizes" {
     }
 }
 
-const PIECES: [str; 16] = ["a", "ș", "ț ă", "🛒", "👨‍👩‍👧", "\u{301}", "\n", "    ", "\t", "\"", "\"\"\"", "// ", "@inline ", "fn x() {", "}", "12"]
+const PIECES: [str; 18] = ["a", "ab ", "aș", "ș", "ț ă", "🛒", "👨‍👩‍👧", "\u{301}", "\n", "    ", "\t", "\"", "\"\"\"", "// ", "@inline ", "fn x() {", "}", "12"]
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(20) {
+    match t.pick(23) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -232,6 +232,8 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
         16 => { let _ = e.goto_bracket() },
         17 => { let _ = e.move_lines(t.pick(2) == 0) },
         18 => e.duplicate_lines(),
+        21 => e.set_text(["", "fn ăț() {\n", "ș🛒\r\n\u{301}\na"][t.pick(3)]),
+        19 | 20 => { let _ = e.complete() },
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
 }
@@ -849,5 +851,108 @@ test "a problem over several moved lines keeps only its place" {
         let s = Spot { start, end, message: "ț" }
         swap_spot(mut s, 0, 2, 4)
         assert (s.start, s.end) == (want_start, want_end)
+    }
+}
+
+test "finishes a word from the nearest words, and goes round" {
+    let text = "țară\nț = țarină 12 țară, țap\nTară x"
+    let r = rig(text)
+    r.e.goto(7)
+    let at = r.e.caret()
+    r.e.insert(" ța")
+    let typed = r.e.text().to_owned()
+    let words: Vec<str> = []
+    for want in 1u64..4 {
+        assert r.e.complete() == .Some((want, 3))
+        let word: view str = r.e.text()[at + 1..r.e.caret()]
+        words.push(word.to_owned())
+    }
+    assert words == ["țară", "țarină", "țap"]
+    assert r.e.complete() == .Some((0, 3)) && r.e.text() == typed && r.e.position() == (2, 4)
+    assert r.e.complete() == .Some((1, 3)) && r.e.complete() == .Some((2, 3))
+    // However many were tried, one undo goes back to what was typed.
+    r.key('z', CTRL)
+    assert r.e.text() == typed
+    r.key('z', CTRL)
+    assert r.e.text() == text
+}
+
+test "typing or moving ends an offer, and there may be nothing to finish" {
+    let e = Editor.new("unu unu_doi\nu", Sample {})
+    e.goto(99)
+    assert e.complete() == .Some((1, 2)) && e.text().ends_with("\nunu_doi")
+    let _ = e.handle_key(tui.KeyEvent { code: ' ' })
+    assert e.complete() is .None
+    let _ = e.handle_key(tui.KeyEvent { code: 'u' })
+    assert e.complete() == .Some((1, 2)) && e.text().ends_with("\nunu_doi unu_doi")
+    e.goto(0)
+    assert e.complete() is .None
+    e.select(0, 1)
+    assert e.complete() is .None
+    // Not from numbers, and a letter with a combining mark is another letter.
+    let e = Editor.new("12 1", Sample {})
+    e.goto(4)
+    assert e.complete() is .None
+    let e = Editor.new("s\u{326}i s", Sample {})
+    e.goto(99)
+    assert e.complete() is .None
+}
+
+test "completing only adds the end of a word that is in the text" {
+    verify.property(name: "complete", seed: 11, trials: 300) { mut t =>
+        let text = ""
+        for _i in 0..t.pick(24) { text.push(["a", "b", "ș", "ab", "s\u{326}", " ", " ", "\n", "🛒", "\u{301}", "1"][t.pick(11)]) }
+        let e = Editor.new(text.clone(), Sample {})
+        e.goto(t.uint_span(0, text.len()))
+        let at = e.caret()
+        let words: Vec<Range> = []
+        find_words(text, mut words)
+        let good = true
+        for _i in 0..t.pick(6) {
+            let .Some((number, _)) = e.complete() else { break }
+            let added = e.caret() - at
+            good = good && e.text().len() == text.len() + added && (number == 0) == (added == 0)
+                && e.text()[0..at] == text[0..at] && e.text()[at + added..e.text().len()] == text[at..text.len()]
+            let start = 0u64
+            for w in words { if w.start < at && at <= w.end { start = w.start } }
+            let found = number == 0
+            for w in words { if text[w.start..w.end] == e.text()[start..at + added] { found = true } }
+            good = good && found
+        }
+        good
+    }
+}
+
+test "a new version of the text keeps the caret at its place, in one undo step" {
+    let old = "unu\ndoi 🛒\ntrei\n"
+    let e = Editor.new(old.clone(), Sample {})
+    e.goto_line(3, 3)
+    e.set_text("zero ț\nunu\ndoi 🎉\ntrei\n")
+    assert e.text() == "zero ț\nunu\ndoi 🎉\ntrei\n" && e.position() == (4, 3)
+    let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+    assert e.text() == old
+    // Before the change, and inside it.
+    e.goto_line(1, 2)
+    e.set_text("unu\ntrei\n")
+    assert e.position() == (1, 2)
+    e.set_text(old)
+    e.goto_line(2, 2)
+    e.set_text("unu\nxy\ntrei\n")
+    assert e.position() == (2, 2)
+}
+
+test "any text can become any other" {
+    verify.property(name: "set text", seed: 12, trials: 400) { mut t =>
+        let pieces = ["a", "ș", "🛒", "🎉", "\n", "\r\n", "\r", "\u{301}", "\u{200d}", "👨‍👩‍👧"]
+        let old = ""
+        let new = ""
+        for _i in 0..t.pick(10) { let p = pieces[t.pick(pieces.len())]; old.push(p); if t.pick(3) > 0 { new.push(p) } }
+        for _i in 0..t.pick(4) { new.push(pieces[t.pick(pieces.len())]) }
+        let e = Editor.new(old.clone(), Sample {})
+        e.goto(t.uint_span(0, old.len()))
+        e.set_text(new)
+        let good = e.text() == new && e.text().is_char_boundary(e.caret())
+        let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+        good && e.text() == old
     }
 }

@@ -194,3 +194,19 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 
 - Both are one undo step, and the caret and the selection go along, so pressing the key again goes on with the same lines.
 - Compiler errors move with their line. An undo only sees which bytes changed, so after undoing a move, errors in those lines may be on the wrong one until the next save.
+
+## Finishing words
+
+- The words come from the text itself, so it works for any language and needs no compiler. Case matters, and words in strings and comments count.
+- The nearest word comes first, on either side of the caret. At most 50 different words are offered.
+- There is no list to choose from. Each press puts the next word in the text, and after the last one comes back what was typed. Only one try stays in the undo history.
+- Only the end of the word is inserted, so `tui` never widens the edit into the character before it.
+- At 10,000 lines the first press takes about 9 ms, and each one after it 0.4 ms or less.
+
+## Loading the file again
+
+- When the file changed on disk, the question at saving also offers to load it. Ctrl-L does the same at any time.
+- It never asks about unsaved changes, because it is one undo step: Ctrl-Z brings the old text back, and saving that overwrites the file without asking again.
+- Only the lines that differ are replaced. So the caret stays at its text, also when lines were added above it.
+- If the file is gone or isn't readable text, nothing changes.
+- The program doesn't watch the file. It notices a change at the next save or Ctrl-L.

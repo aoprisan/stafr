@@ -594,3 +594,61 @@ test "moves and duplicates lines from the keyboard" {
         assert r.app.editor.text() == "🛒\nț\nț" && shows(r, "Ln 3")
     }
 }
+
+test "Ctrl-Space finishes a word" {
+    provide { std.sys.MemFs } {
+        put("/a", "țară ța")?
+        let r = open_rig("/a")?
+        r.app.editor.goto(99)
+        r.send("\u{0}")
+        assert r.app.editor.text() == "țară țară" && shows(r, "Word 1 of 1")
+        r.send("\u{1b}/")
+        assert r.app.editor.text() == "țară ța" && shows(r, "As typed")
+        r.send(" \u{0}")
+        assert shows(r, "No word to finish")
+    }
+}
+
+const CTRL_L: str = "\u{c}"
+const CTRL_Z: str = "\u{1a}"
+
+test "loads the version on disk instead of overwriting it" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\n")?
+        let r = open_rig("/a")?
+        r.send("x")
+        put("/a", "ț 🛒\r\nunu\r\n")?
+        r.send(CTRL_S)
+        assert shows(r, "r: load it")
+        r.send("r")
+        assert r.app.editor.text() == "ț 🛒\nunu\n" && !r.app.modified() && shows(r, "Ctrl-Z undoes it")
+        // The text from before is an undo away, and saving it needs no more questions.
+        r.send(CTRL_Z)
+        assert r.app.editor.text() == "xunu\n" && r.app.modified()
+        r.send(CTRL_S)
+        assert shows(r, "Saved") && disk("/a")? == "xunu\r\n"
+    }
+}
+
+test "Ctrl-L loads the file again" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu")?
+        let r = open_rig("/a")?
+        r.send(CTRL_L)
+        assert shows(r, "Same as on disk") && r.app.editor.text() == "unu"
+        put("/a", "doi")?
+        r.send(CTRL_L)
+        assert r.app.editor.text() == "doi" && !r.app.modified()
+        // A file that is gone or unreadable leaves the text alone.
+        std.sys.Fs.write("/a", [0xff])?
+        r.send(CTRL_L)
+        assert shows(r, "Not loaded") && r.app.editor.text() == "doi"
+        std.sys.Fs.remove("/a")?
+        r.send(CTRL_L)
+        assert shows(r, "There is no file on disk") && r.app.editor.text() == "doi"
+        // R answers nothing but the question about the disk.
+        r.send("x$CTRL_Q")
+        r.send("r")
+        assert r.app.question is .Quit && r.app.editor.text() == "xdoi"
+    }
+}
