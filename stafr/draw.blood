@@ -1,0 +1,150 @@
+/// Draws an `Editor` into a `tui.View`.
+namespace stafr
+
+/// Colours for one light or dark ground. Selected and found text is drawn in the terminal's own text
+/// colour, so `selection` and `found` only have to suit that.
+@derive(Copy)
+pub struct Palette {
+    pub gutter: tui.Color
+    pub current_gutter: tui.Color
+    pub current_line: tui.Color
+    pub keyword: tui.Color
+    pub type_name: tui.Color
+    pub string: tui.Color
+    pub number: tui.Color
+    pub comment: tui.Color
+    pub attribute: tui.Color
+    pub function: tui.Color
+    pub problem: tui.Color
+    pub selection: tui.Color
+    pub found: tui.Color
+    /// Behind a pair of brackets.
+    pub bracket: tui.Color
+}
+
+pub const DARK: Palette = Palette {
+    gutter: tui.Color.hex(0x5C6370),
+    current_gutter: tui.Color.hex(0xABB2BF),
+    current_line: tui.Color.hex(0x2C313A),
+    keyword: tui.Color.hex(0xC792EA),
+    type_name: tui.Color.hex(0xE5C07B),
+    string: tui.Color.hex(0x98C379),
+    number: tui.Color.hex(0xD19A66),
+    comment: tui.Color.hex(0x7F848E),
+    attribute: tui.Color.hex(0x56B6C2),
+    function: tui.Color.hex(0x61AFEF),
+    problem: tui.Color.hex(0xFF6B70),
+    selection: tui.Color.hex(0x264F78),
+    found: tui.Color.hex(0x594300),
+    bracket: tui.Color.hex(0x4B5263),
+}
+
+pub const LIGHT: Palette = Palette {
+    gutter: tui.Color.hex(0x9D9D9F),
+    current_gutter: tui.Color.hex(0x383A42),
+    current_line: tui.Color.hex(0xE9EBEF),
+    keyword: tui.Color.hex(0xA626A4),
+    type_name: tui.Color.hex(0x986801),
+    string: tui.Color.hex(0x3F7F3E),
+    number: tui.Color.hex(0xA8480B),
+    comment: tui.Color.hex(0x75777D),
+    attribute: tui.Color.hex(0x0A7285),
+    function: tui.Color.hex(0x2F60D0),
+    problem: tui.Color.hex(0xC4001A),
+    selection: tui.Color.hex(0xB9D3FA),
+    found: tui.Color.hex(0xFFE58A),
+    bracket: tui.Color.hex(0xC9CED8),
+}
+
+pub fn Palette.of(p: Palette, kind: Kind) -> tui.Color {
+    match kind {
+        .Plain => tui.Color.default(),
+        .Keyword => p.keyword,
+        .Type => p.type_name,
+        .String => p.string,
+        .Number | .Constant => p.number,
+        .Comment => p.comment,
+        .Attribute => p.attribute,
+        .Function => p.function,
+    }
+}
+
+/// The palette that suits the terminal's background.
+pub fn palette_for<Msg>(v: tui.View<Msg>) -> Palette {
+    if v.theme().mode is .Light { LIGHT } else { DARK }
+}
+
+/// Gutter width in cells: the last line number, a problem sign before it and a space after.
+priv fn gutter_width(lines: u64) -> u64 { std.text.decimal_len(lines) + 2 }
+
+/// Moves `first` as little as needed to bring `at` into `first..first + size`.
+priv fn follow(mut first: u64, at: u64, size: u64) {
+    if at < first { first = at }
+    if at >= first + size { first = at + 1 - size }
+}
+
+/// Draws the gutter and the visible lines in `width` by `height` cells, scrolled to the caret.
+/// `key` names the input for focus. The view needs the size because the widget only declares what
+/// fits, and `tui` lays out after that. Without `colours`, it follows the terminal's ground.
+pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor<H>, width: u64, height: u64, colours: Option<Palette> = .None) {
+    let palette = colours ?? palette_for<Msg>(v)
+    let gutter = gutter_width(e.starts.len())
+    let columns = if width > gutter { width - gutter } else { 1 }
+    let rows = std.num.max<u64>(height, 1)
+    let row = caret_row(e)
+    e.method = v.width_method
+    e.input.set_width_method(v.width_method)
+    e.page = rows
+    let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
+    follow(mut e.left, col, columns)
+    // Never leave empty rows below the end while lines above are hidden.
+    if e.top + rows > e.starts.len() { e.top = e.starts.len() - std.num.min<u64>(rows, e.starts.len()) }
+    follow(mut e.top, row, rows)
+    let last = std.num.min<u64>(e.top + rows, e.starts.len())
+    e.pair = bracket_pair(mut e, NEAR_ROWS)
+    let line_from = 0u64
+    let line_to = 0u64
+    e.shown.clear()
+    e.runs.clear()
+    for r in e.top..last {
+        if r > e.top { e.shown.push("\n") }
+        let start = e.shown.len()
+        mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
+        let filled = push_line(mut e, r, columns)
+        if r == row {
+            let padding = e.shown.len()
+            push_spaces(mut e.shown, columns - filled)
+            push_run(mut e.runs, Run { start: padding, end: e.shown.len() })
+            line_from = start
+            line_to = e.shown.len()
+        }
+    }
+    v.row(tui.Box { width: tui.Sizing.fixed(width.to_u16()), height: tui.Sizing.fixed(height.to_u16()) }) { v =>
+        v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v =>
+            for r in e.top..last { v.text(if row_has_problem(e, r) { "!" } else { " " }, tui.TextOptions { foreground: palette.problem }) }
+        }
+        v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16() - 1), height: .Fill, padding: tui.Insets { right: 1 } }) { v =>
+            for r in e.top..last {
+                let colour = if row_has_problem(e, r) { palette.problem } else if r == row { palette.current_gutter } else { palette.gutter }
+                v.text("${r + 1}", tui.TextOptions { foreground: colour, width: .Fill, align: .End })
+            }
+        }
+        v.input_box(key, e.shown, tui.InputOptions {
+            height: .Fill,
+            multiline: true,
+            cursor_col: (col - e.left).to_u32(),
+            cursor_row: (row - e.top).to_u32(),
+        })
+        for run in e.runs {
+            let current = run.start >= line_from && run.start < line_to
+            let marked = run.selected || run.found
+            if !current && !run.problem && !marked && !run.bracket && run.kind is .Plain { continue }
+            v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), tui.Style {
+                foreground: if marked { tui.Color.default() } else if run.problem { palette.problem } else { palette.of(run.kind) },
+                background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
+                bold: run.kind is .Keyword || run.bracket,
+                underline: run.problem,
+            })
+        }
+    }
+}

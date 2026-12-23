@@ -1,0 +1,71 @@
+/// Syntax colours, line by line, from a highlighter that the caller supplies.
+namespace stafr
+
+/// What a piece of code is, for colouring.
+@derive(std.Eq, std.Show, Copy)
+pub enum Kind { Plain, Keyword, Type, String, Number, Comment, Attribute, Function, Constant }
+
+/// Bytes `start..end` of a line and their kind.
+@derive(std.Eq, std.Show, Copy)
+pub struct Mark {
+    pub start: u64
+    pub end: u64
+    pub kind: Kind
+}
+
+/// Colours one language. A value holds what the next line depends on, such as being inside a
+/// comment that spans lines. The editor keeps one for each line, so make it small.
+pub trait Highlighter {
+    /// Pushes the marks of a line, which comes without its `\n`, onto the empty `out`, and returns
+    /// the value for the line after it. Marks must be in order. What they leave out is plain.
+    fn line(h: Self, text: view str, mut out: Vec<Mark>) -> Self from {}
+}
+
+/// No colours.
+@derive(Copy)
+pub struct Plain {}
+
+impl Highlighter for Plain {
+    fn line(_h: Plain, _text: view str, mut _out: Vec<Mark>) -> Plain { Plain {} }
+}
+
+/// The highlighter as it stood before each line it has passed, so an edit only repeats the work
+/// below it. `before[0]` is always there.
+priv struct Colours<H> {
+    before: Vec<H>
+    raw: Vec<Mark>
+}
+
+/// Forgets every line after `row`, which has changed.
+priv fn forget_after<H: Highlighter>(mut c: Colours<H>, row: u64) {
+    if c.before.len() > row + 1 { c.before.truncate(row + 1) }
+}
+
+/// Marks for line `row`: in order, touching, and covering the whole line.
+priv fn mark_line<H: Highlighter>(mut c: Colours<H>, text: str, starts: Vec<u64>, row: u64, mut out: Vec<Mark>) {
+    while c.before.len() <= row {
+        let done = c.before.len() - 1
+        c.raw.clear()
+        c.before.push(c.before[done].line(text[starts[done]..line_end(text, starts, done)], mut c.raw))
+    }
+    let to = line_end(text, starts, row)
+    c.raw.clear()
+    let _ = c.before[row].line(text[starts[row]..to], mut c.raw)
+    tidy_marks(c.raw, text[starts[row]..to], mut out)
+}
+
+/// Copies marks to `out`, filling gaps, dropping overlaps and keeping characters whole, because a
+/// caller's highlighter may get these wrong.
+priv fn tidy_marks(raw: Vec<Mark>, line: str, mut out: Vec<Mark>) {
+    out.clear()
+    let at = 0u64
+    for m in raw {
+        let start = std.text.floor_char_boundary(line, std.num.min<u64>(std.num.max<u64>(m.start, at), line.len()))
+        let end = std.text.floor_char_boundary(line, std.num.min<u64>(m.end, line.len()))
+        if end <= start { continue }
+        if start > at { out.push(Mark { start: at, end: start, kind: .Plain }) }
+        out.push(Mark { start, end, kind: m.kind })
+        at = end
+    }
+    if at < line.len() { out.push(Mark { start: at, end: line.len(), kind: .Plain }) }
+}

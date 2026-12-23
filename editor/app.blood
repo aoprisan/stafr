@@ -1,0 +1,371 @@
+/// The editor program: key bindings, questions and the status bar around the widget.
+namespace editor
+
+/// A question in the status bar. While one is open, keys answer it instead of typing.
+@derive(std.Eq, Copy)
+pub enum Question {
+    None
+    /// Quit with unsaved changes?
+    Quit
+    /// Overwrite a file that changed on disk? Then maybe quit.
+    Overwrite { then_quit: bool }
+}
+
+/// What is being typed in the status bar.
+@derive(std.Eq, Copy)
+pub enum Prompt {
+    None
+    /// Text to find. `from` is where the caret was, so the search starts over there as the text changes.
+    /// With `replace`, a second row takes the text to put in its place.
+    Find { from: u64, replace: bool }
+    /// A line, or `line:column`, to go to.
+    Line
+}
+
+pub struct App {
+    pub file: File
+    pub editor: stafr.Editor<Colours>
+    /// The text as last loaded or saved.
+    priv saved: str
+    pub question: Question
+    pub prompt: Prompt = .None
+    priv entry: tui.TextInputState = tui.TextInputState.single_line()
+    /// What to replace matches with, and whether it is the row being typed in.
+    priv with: tui.TextInputState = tui.TextInputState.single_line()
+    priv in_with: bool = false
+    /// The last text copied or cut here, for Ctrl-V.
+    priv copied: str = ""
+    /// Text for the terminal's clipboard. The program sends it on.
+    pub to_clipboard: Option<str> = .None
+    /// A message shown until the next key.
+    pub note: str
+    /// The check that is wanted next. The program hands it to the checker.
+    pub request: Option<Request> = .None
+    /// The newest check. Results of older ones are ignored.
+    priv last_check: u64 = 0
+    /// How the newest check stands, for the status bar.
+    pub check_state: str = ""
+}
+
+pub fn App.new(move file: File, move text: str) -> App {
+    let note = if file.is_new() { "New file" } else { "" }
+    let language = if file.name.ends_with(".blood") { "blood" } else { "" }
+    App { file: move file, editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
+}
+
+pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
+
+/// Never returns `.None` for a key, because `tui.run` quits on Ctrl-C if we do.
+pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs } {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .Redraw }
+            a.on_key(tui.KeyEvent { code, mods, kind })
+        },
+        .Paste { span } => {
+            if a.question is .None {
+                a.note = ""
+                let from = span.off.to_u64()
+                a.paste(rx[from..from + span.len.to_u64()])
+            }
+            .Redraw
+        },
+        _ => .None,
+    }
+}
+
+priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
+    if !(a.question is .None) { return a.answer(key) }
+    a.note = ""
+    let ctrl = key.mods == terminal.MOD_CTRL
+    if ctrl && key.code == 'v' {
+        a.paste(a.copied.clone())
+        return .Redraw
+    }
+    if !(a.prompt is .None) {
+        // Saving and quitting work as usual.
+        if !(ctrl && (key.code == 's' || key.code == 'q')) { a.on_prompt_key(key); return .Redraw }
+        a.close_prompt()
+    }
+    if ctrl && key.code == 's' { return a.save(false, false) }
+    if ctrl && key.code == 'q' {
+        if !a.modified() { return .Quit }
+        a.question = .Quit
+        return .Redraw
+    }
+    let next = terminal.KEY_F1 + 7
+    if (ctrl && key.code == 'n') || (key.code == next && key.mods == 0) {
+        if !a.editor.next_problem() { a.note = "No errors to go to" }
+        return .Redraw
+    }
+    if (ctrl && key.code == 'p') || (key.code == next && key.mods == terminal.MOD_SHIFT) {
+        if !a.editor.previous_problem() { a.note = "No errors to go to" }
+        return .Redraw
+    }
+    if ctrl && (key.code == 'c' || key.code == 'x') {
+        let text = a.editor.selected_text()
+        if text == "" {
+            a.note = "Nothing is selected. Ctrl-Q quits"
+            return .Redraw
+        }
+        if key.code == 'x' { let _ = a.editor.cut() }
+        a.note = if key.code == 'x' { "Cut" } else { "Copied" }
+        a.copied = text.clone()
+        a.to_clipboard = .Some(move text)
+        return .Redraw
+    }
+    if ctrl && (key.code == 'f' || key.code == 'r') {
+        let selected = a.editor.selection()
+        let text = a.editor.selected_text()
+        a.prompt = .Find { from: if selected is .Some(s) { s.start } else { a.editor.caret() }, replace: key.code == 'r' }
+        a.in_with = false
+        a.entry = tui.TextInputState.single_line().with_text(if std.text.contains(text, "\n") { "" } else { text })
+        a.find()
+        return .Redraw
+    }
+    // Older terminals send Ctrl-/ as Ctrl-_.
+    if ctrl && (key.code == '/' || key.code == '_') {
+        if a.file.name.ends_with(".blood") { a.editor.toggle_comment("//") } else { a.note = "Comments only work in .blood files" }
+        return .Redraw
+    }
+    if ctrl && key.code == ']' {
+        if !a.editor.goto_bracket() { a.note = "No matching bracket" }
+        return .Redraw
+    }
+    if ctrl && key.code == 'g' {
+        a.prompt = .Line
+        a.entry = tui.TextInputState.single_line()
+        return .Redraw
+    }
+    let _ = a.editor.handle_key(key)
+    .Redraw
+}
+
+/// Pastes into the prompt if one is open, else into the text.
+priv fn App.paste(mut a: App, bytes: [u8]) {
+    if a.prompt is .None { a.editor.paste(bytes); return }
+    let text = std.text.from_utf8_lossy(bytes)
+    if a.in_with { let _ = a.with.paste(text); return }
+    let _ = a.entry.paste(text)
+    a.find()
+}
+
+priv fn App.close_prompt(mut a: App) {
+    a.prompt = .None
+    a.in_with = false
+    a.editor.search("")
+}
+
+/// Looks for what is in the prompt, if it is a search.
+priv fn App.find(mut a: App) {
+    if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
+}
+
+priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) {
+    if key.code == terminal.KEY_ESCAPE { a.close_prompt(); return }
+    let finding = a.prompt is .Find { .. }
+    let enter = key.code == terminal.KEY_ENTER
+    let ctrl = key.mods == terminal.MOD_CTRL
+    if a.prompt is .Find { from, replace } && ctrl && key.code == 'r' {
+        if replace {
+            let count = a.editor.replace_all(a.with.text())
+            a.note = "Replaced $count"
+        } else {
+            a.prompt = .Find { from, replace: true }
+        }
+        return
+    }
+    if a.prompt is .Find { replace: true, .. } && key.code == terminal.KEY_TAB {
+        a.in_with = !a.in_with
+        return
+    }
+    if a.in_with && enter && key.mods == 0 {
+        let _ = a.editor.replace_match(a.with.text())
+        return
+    }
+    if finding && (key.code == terminal.KEY_DOWN || (enter && key.mods == 0)) {
+        let _ = a.editor.find_next()
+    } else if finding && (key.code == terminal.KEY_UP || (enter && key.mods == terminal.MOD_SHIFT)) {
+        let _ = a.editor.find_previous()
+    } else if enter {
+        if parse_place(a.entry.text()) is .Some((line, column)) {
+            a.editor.goto_line(line, column)
+            a.close_prompt()
+        } else {
+            a.note = "Type a line number, such as 12 or 12:5"
+        }
+    } else if a.in_with {
+        let _ = a.with.handle_key(key)
+    } else {
+        let before = a.entry.rev()
+        let _ = a.entry.handle_key(key)
+        if a.entry.rev() != before { a.find() }
+    }
+}
+
+/// Reads `line` or `line:column`.
+priv fn parse_place(text: str) -> Option<(u64, u64)> {
+    let trimmed = std.text.trim(text)
+    let colon = std.text.find(trimmed, ":") ?? trimmed.len()
+    let line = std.text.parse_u64(trimmed[0..colon]) ?? 0
+    let column = if colon == trimmed.len() { 1 } else { std.text.parse_u64(trimmed[colon + 1..trimmed.len()]) ?? 0 }
+    if line == 0 || column == 0 { .None } else { .Some((line, column)) }
+}
+
+priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
+    if key.code == terminal.KEY_ESCAPE {
+        a.question = .None
+        return .Redraw
+    }
+    let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
+    let yes = plain && (key.code == 'y' || key.code == 'Y')
+    let no = plain && (key.code == 'n' || key.code == 'N')
+    if !yes && !no { return .Redraw }
+    let asked = a.question
+    a.question = .None
+    match asked {
+        .Quit => if yes { a.save(false, true) } else { .Quit },
+        .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
+        .None => .Redraw,
+    }
+}
+
+priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action needs { std.sys.Fs } {
+    match a.file.save(a.editor.text(), overwrite) {
+        .Done => {
+            a.saved = a.editor.text().to_owned()
+            a.note = "Saved"
+            if then_quit { return .Quit }
+            a.want_check()
+            .Redraw
+        },
+        .ChangedOnDisk => {
+            a.question = .Overwrite { then_quit }
+            .Redraw
+        },
+        .Failed { why } => {
+            a.note = "Not saved: $why"
+            .Redraw
+        },
+    }
+}
+
+/// Asks for a check of the file just saved.
+priv fn App.want_check(mut a: App) needs { std.sys.Fs } {
+    if !a.file.path.ends_with(".blood") { return }
+    a.last_check += 1
+    a.request = request_for(a.file.path, a.last_check)
+    a.check_state = if a.request is .Some(_) { "Checking" } else { "Not checked: no Blood project" }
+}
+
+/// Takes a message from the checker.
+pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
+    match move msg {
+        .CheckDone { id, outcome } => {
+            if id != a.last_check { return .None }
+            match move outcome {
+                .Checked { here, elsewhere } => {
+                    // The check read the saved text. The editor may have moved on.
+                    a.editor.set_problems(a.saved, here)
+                    a.check_state = summary(here.len(), elsewhere)
+                },
+                .Failed { why } => { a.check_state = "Check failed: $why" },
+            }
+            .Redraw
+        },
+    }
+}
+
+priv fn summary(here: u64, elsewhere: u64) -> str {
+    let total = here + elsewhere
+    if total == 0 { return "No errors" }
+    let count = if total == 1 { "1 error" } else { "$total errors" }
+    if elsewhere == 0 { count } else if here == 0 { "$count in other files" } else { "$count, $elsewhere in other files" }
+}
+
+/// Rows for error messages. They stay while there are errors, so the text doesn't jump.
+const MESSAGE_ROWS: u64 = 2
+
+pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    v.col(tui.Box.fill()) { v =>
+        let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
+        // The row for the replacement covers one of the rows above the status bar.
+        let covered = if a.prompt is .Find { replace: true, .. } && height > 2 && messages == 0 { 1 } else { 0 }
+        let below = messages + covered + 1
+        let rows = if height > below { height - below } else { 1 }
+        stafr.editor(mut v, "code", mut a.editor, width, rows)
+        if covered > 0 { v.spacer(.Fill, tui.Sizing.fixed(1)) }
+        if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
+        draw_status(mut v, a)
+    }
+    // An overlay takes the focus from the text and gives it back.
+    if a.question is .None && !(a.prompt is .None) {
+        let tall = if a.prompt is .Find { replace: true, .. } && height > 1 { 2u16 } else { 1 }
+        v.overlay("status", tui.Overlay {
+            background: v.theme().raised,
+            width: tui.Sizing.fixed(v.width()),
+            height: tui.Sizing.fixed(tall),
+            anchor: .Absolute,
+            offset_y: height.to_i16() - tall.to_i16(),
+            backdrop: false,
+        }) { v => draw_prompt(mut v, mut a) }
+    }
+}
+
+priv fn draw_message(mut v: tui.View<Msg>, message: str) {
+    let colour = stafr.palette_for<Msg>(v).problem
+    v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(MESSAGE_ROWS.to_u16()), padding: tui.Insets.x(1), clip: true }) { v =>
+        v.text(message, tui.TextOptions { foreground: colour, width: .Fill, wrap: true })
+    }
+}
+
+priv fn draw_status(mut v: tui.View<Msg>, a: App) {
+    let ask = match a.question {
+        .None => "",
+        .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
+        .Overwrite { .. } => "The file changed on disk. Overwrite it? y: overwrite, n: cancel",
+    }
+    let (line, column) = a.editor.position()
+    let background = v.theme().raised
+    v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 2 }) { v =>
+        if ask != "" {
+            v.text(ask, tui.TextOptions { bold: true, reverse: true, width: .Fill })
+        } else {
+            let mark = if a.modified() { " [modified]" } else { "" }
+            v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill })
+            if a.note != "" { v.text(a.note) }
+            if a.check_state != "" { v.text(a.check_state) }
+            v.text("Ln $line, Col $column")
+        }
+    }
+}
+
+priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
+    let finding = a.prompt is .Find { .. }
+    let hint = if !finding {
+        "Enter: go, Esc: close"
+    } else if a.entry.is_empty() {
+        "Esc: close"
+    } else if a.editor.match_count() == 0 {
+        "No matches, Esc: close"
+    } else {
+        "${a.editor.match_number()} of ${a.editor.match_count()}, Up/Down: move, Esc: close"
+    }
+    // A disabled input can't have the focus, so the other one gets it.
+    let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
+    let replacing = a.prompt is .Find { replace: true, .. }
+    v.row(row) { v =>
+        v.text(if replacing { "Find:   " } else if finding { "Find:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
+        v.text(if a.note != "" { a.note } else { hint })
+    }
+    if replacing {
+        v.row(row) { v =>
+            v.text("Replace:", tui.TextOptions { bold: true })
+            tui.text_input(mut v, "with", mut a.with, "", tui.TextInputOptions { disabled: !a.in_with })
+            v.text(if a.in_with { "Enter: replace, Ctrl-R: all, Tab: back" } else { "Tab: type here, Ctrl-R: replace all" })
+        }
+    }
+}

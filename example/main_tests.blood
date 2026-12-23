@@ -1,0 +1,13 @@
+/// Checks the example itself.
+namespace example
+
+test "colours comments and quits on Ctrl-Q" {
+    let e = stafr.Editor.new("a # ț", Hash {})
+    let app = tui.TestApp.new<Msg>(20, 2)
+    let _ = app.draw { mut v => stafr.editor(mut v, "code", mut e, 20, 2) }
+    assert app.row(0) == " 1 a # ț"
+    assert terminal.cell_style(app.rt.grid, 5, 0).fg == stafr.DARK.comment.to_term()
+    let action = tui.Action.None
+    for event in app.feed_bytes("\u{11}") { action = on_event(mut e, event, app.rt.rx.view_of()) }
+    assert action is .Quit
+}

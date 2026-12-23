@@ -1,0 +1,36 @@
+/// Pins the tui 0.0.20 behaviour described in docs/UPSTREAM.md. If one of these fails after a
+/// toolchain update, the item may be fixed, and the code that allows for it can go.
+namespace stafr
+
+priv fn press(mut input: tui.TextInputState, code: u32) { let _ = input.handle_key(tui.KeyEvent { code }) }
+
+test "upstream 1: an empty replace does not place the caret" {
+    let input = tui.TextInputState.multiline().with_text("one\ntwo")
+    assert !input.replace_range(0, 0, "")
+    assert input.caret() == 7
+}
+
+test "upstream 2: moving down past an empty line forgets the column" {
+    let input = tui.TextInputState.multiline().with_text("abcd\n\nabcd")
+    press(mut input, terminal.KEY_UP)
+    press(mut input, terminal.KEY_DOWN)
+    assert input.caret() == 6
+}
+
+test "upstream 3: a tab takes no cells" {
+    let app = tui.TestApp.new<Msg>(10, 1)
+    let _ = app.draw { mut v => v.input_box("a", "a\tb") }
+    assert app.row(0) == "ab"
+}
+
+test "upstream 5: each typed character is an undo step, 64 by default" {
+    let input = tui.TextInputState.multiline()
+    for _i in 0u64..100 { press(mut input, 'x') }
+    assert input.undo_len() == 64
+}
+
+test "upstream 7: pasting drops carriage returns and joins the lines" {
+    let input = tui.TextInputState.multiline()
+    let _ = input.paste("one\rtwo")
+    assert input.text() == "onetwo"
+}

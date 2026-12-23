@@ -1,0 +1,52 @@
+/// Undo by word. `tui` keeps one undo step for each typed character, so this remembers how many of
+/// them belong together. See docs/UPSTREAM.md, item 5.
+namespace stafr
+
+/// What the last edit was, to decide whether the next one belongs to it.
+@derive(std.Eq, Copy)
+priv enum Typing {
+    /// Something else, or the caret has moved since.
+    Other
+    Typed { space: bool }
+    Erased { space: bool }
+}
+
+/// How many of `tui`'s steps make up each of ours, oldest first.
+priv struct Steps {
+    undo: Vec<u32> = []
+    redo: Vec<u32> = []
+    last: Typing = .Other
+}
+
+/// Notes one edit in `tui`'s history.
+priv fn note_edit(mut s: Steps, now: Typing) {
+    s.redo.clear()
+    // A word takes the spaces after it when typed, and those before it when erased.
+    let joins = match (s.last, now) {
+        (.Typed { space: before }, .Typed { space }) => !before || space,
+        (.Erased { space: before }, .Erased { space }) => before || !space,
+        _ => false,
+    }
+    s.last = now
+    let n = s.undo.len()
+    if joins && n > 0 { s.undo[n - 1] += 1; return }
+    // `tui` has forgotten all but the last `UNDO_EDITS`.
+    if n >= 2 * UNDO_EDITS { s.undo = s.undo[UNDO_EDITS..n].to_vec() }
+    s.undo.push(1)
+}
+
+/// Undoes or redoes one of our steps.
+priv fn step_history<H: Highlighter>(mut e: Editor<H>, redo: bool) {
+    let count = if redo { e.steps.redo.pop() ?? 0 } else { e.steps.undo.pop() ?? 0 }
+    let done = 0u32
+    while done < count {
+        let before = e.input.rev()
+        let _ = e.input.handle_key(tui.KeyEvent { code: if redo { 'y' } else { 'z' }, mods: terminal.MOD_CTRL })
+        if e.input.rev() == before { break }
+        done += 1
+    }
+    e.steps.last = .Other
+    if done == 0 { return }
+    if redo { e.steps.undo.push(done) } else { e.steps.redo.push(done) }
+    refresh(mut e)
+}

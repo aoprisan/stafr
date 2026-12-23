@@ -1,0 +1,100 @@
+/// Finding text, ignoring case.
+namespace stafr
+
+/// Collects the matches of `query`, which don't overlap.
+priv fn find_all(text: str, query: str, mut out: Vec<Range>) {
+    out.clear()
+    if query == "" { return }
+    if query.is_ascii() {
+        let at = 0u64
+        loop {
+            let start = std.text.find_fold_from(text, query, at) ?? text.len()
+            if start == text.len() { return }
+            at = start + query.len()
+            out.push(Range { start, end: at })
+        }
+    }
+    let want: Vec<std.text.Char> = []
+    for c in std.text.chars(query) { want.push(std.text.lower_char(c)) }
+    let at = 0u64
+    while at < text.len() {
+        let end = match_end(text, at, want)
+        if end > at { out.push(Range { start: at, end }) }
+        at = if end > at { end } else { at + std.text.decode_char(text, at).len }
+    }
+}
+
+/// End of the match that starts at `at`, or `at` if there is none.
+priv fn match_end(text: str, at: u64, want: Vec<std.text.Char>) -> u64 {
+    let end = at
+    for c in want {
+        if end >= text.len() { return at }
+        let next = std.text.decode_char(text, end)
+        if std.text.lower_char(next.c) != c { return at }
+        end += next.len
+    }
+    end
+}
+
+/// Index of the first range that ends after `at`.
+priv fn first_ending_after(ranges: Vec<Range>, at: u64) -> u64 {
+    let low = 0u64
+    let high = ranges.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if ranges[mid].end <= at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// Highlights every match of `query`, ignoring case, and keeps doing so while the text changes. An
+/// empty query stops that. Doesn't move the caret.
+pub fn Editor.search<H: Highlighter>(mut e: Editor<H>, query: str) {
+    e.query = query.clone()
+    find_all(e.text, e.query, mut e.matches)
+}
+
+/// Searches for `query` and selects the first match at or after byte `from`, or the first in the
+/// text. With no match, moves to `from` and returns false.
+pub fn Editor.find<H: Highlighter>(mut e: Editor<H>, query: str, from: u64) -> bool {
+    e.search(query)
+    if e.matches.len() == 0 { e.goto(from); return false }
+    let i = first_ending_after(e.matches, from)
+    while i < e.matches.len() && e.matches[i].start < from { i += 1 }
+    select_match(mut e, if i < e.matches.len() { i } else { 0 })
+    true
+}
+
+/// Selects the next match, or the first after the last. Returns false if there are none.
+pub fn Editor.find_next<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let n = e.matches.len()
+    if n == 0 { return false }
+    let from = if e.selection() is .Some(s) { s.end } else { e.caret() }
+    let i = first_ending_after(e.matches, from)
+    if i < n && e.matches[i].start < from { i += 1 }
+    select_match(mut e, if i < n { i } else { 0 })
+    true
+}
+
+/// Selects the previous match, or the last before the first. Returns false if there are none.
+pub fn Editor.find_previous<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let n = e.matches.len()
+    if n == 0 { return false }
+    let i = first_ending_after(e.matches, if e.selection() is .Some(s) { s.start } else { e.caret() })
+    select_match(mut e, if i > 0 { i - 1 } else { n - 1 })
+    true
+}
+
+priv fn select_match<H: Highlighter>(mut e: Editor<H>, i: u64) {
+    let m = e.matches[i]
+    e.select(m.start, m.end)
+}
+
+pub fn Editor.match_count<H: Highlighter>(e: Editor<H>) -> u64 { e.matches.len() }
+
+/// Which match is selected, from 1, or 0 if none is.
+pub fn Editor.match_number<H: Highlighter>(e: Editor<H>) -> u64 {
+    let .Some(s) = e.selection() else { return 0 }
+    let i = first_ending_after(e.matches, s.start)
+    if i < e.matches.len() && e.matches[i] == s { i + 1 } else { 0 }
+}

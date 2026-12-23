@@ -1,0 +1,162 @@
+/// Problems reported by a compiler or linter, kept in place while the text changes.
+namespace stafr
+
+/// A message about a place in a text. Lines and columns count from 1, and columns count Unicode
+/// characters.
+@derive(std.Eq, std.Show)
+pub struct Problem {
+    pub line: u64
+    pub column: u64
+    pub message: str
+}
+
+/// A problem at bytes `start..end` of the text. Both are the same if there is nothing to mark.
+@derive(std.Eq, std.Show)
+priv struct Spot {
+    start: u64
+    end: u64
+    message: str
+}
+
+/// Bytes `at..at + deleted` of the old text became `inserted` other bytes.
+@derive(std.Eq, std.Show, Copy)
+priv struct Change { at: u64, deleted: u64, inserted: u64 }
+
+/// A single change that turns `old` into `new`, starting and ending between characters.
+priv fn change_between(old: str, new: str) -> Change {
+    let shorter = std.num.min<u64>(old.len(), new.len())
+    let same = std.text.floor_char_boundary(old, std.bytes.common_prefix_len(old, new))
+    let tail = 0u64
+    while tail < shorter - same && old.byte(old.len() - tail - 1) == new.byte(new.len() - tail - 1) { tail += 1 }
+    while !old.is_char_boundary(old.len() - tail) { tail -= 1 }
+    Change { at: same, deleted: old.len() - same - tail, inserted: new.len() - same - tail }
+}
+
+/// Moves the spots after a change, stretches those it touches, and drops those it deletes.
+priv fn follow_change(mut spots: Vec<Spot>, c: Change) {
+    let kept = 0u64
+    for i in 0..spots.len() {
+        let (start, end) = (spots[i].start, spots[i].end)
+        let until = c.at + c.deleted
+        if until <= start {
+            spots[i].start = start - c.deleted + c.inserted
+            spots[i].end = end - c.deleted + c.inserted
+        } else if c.at < end || c.at < start {
+            spots[i].start = std.num.min<u64>(start, c.at)
+            spots[i].end = std.num.max<u64>(end, until) - c.deleted + c.inserted
+            if spots[i].start == spots[i].end { continue }
+        }
+        spots.swap(kept, i)
+        kept += 1
+    }
+    spots.truncate(kept)
+}
+
+/// Moves the spots after an edit `c` that turned `old` into `new`. If the edit kept the number of
+/// lines, as indenting several lines does, it counts as one change for each line. Otherwise every
+/// problem in it would stretch over all of them.
+priv fn follow_edit(mut spots: Vec<Spot>, old: str, new: str, c: Change) {
+    if spots.len() == 0 { return }
+    let before: view str = old[c.at..c.at + c.deleted]
+    let after: view str = new[c.at..c.at + c.inserted]
+    let from: Vec<u64> = []
+    let to: Vec<u64> = []
+    index_lines(before, mut from)
+    index_lines(after, mut to)
+    if from.len() != to.len() || from.len() == 1 { follow_change(mut spots, c); return }
+    // From the last line back, so the lines before keep their place.
+    for k in 0..from.len() {
+        let i = from.len() - 1 - k
+        let line = change_between(before[from[i]..line_end(before, from, i)], after[to[i]..line_end(after, to, i)])
+        if line.deleted + line.inserted > 0 { follow_change(mut spots, Change { at: c.at + from[i] + line.at, ..line }) }
+    }
+}
+
+/// Byte of a line and column in `text`, or the nearest one if they are out of range.
+priv fn byte_of(text: str, starts: Vec<u64>, line: u64, column: u64) -> u64 {
+    let row = std.num.min<u64>(std.num.max<u64>(line, 1), starts.len()) - 1
+    let at = starts[row]
+    let to = line_end(text, starts, row)
+    let left = std.num.max<u64>(column, 1) - 1
+    while left > 0 && at < to {
+        at += std.text.decode_char_bounded(text, at, to).len
+        left -= 1
+    }
+    at
+}
+
+/// End of what to mark for a problem at `at`: the string there, or the word, or one character.
+priv fn problem_end(text: str, at: u64, limit: u64, string_end: u64) -> u64 {
+    if string_end > at { return string_end }
+    let end = at
+    while end < limit && is_word_byte(text.byte(end)) { end += 1 }
+    if end == at && at < limit { std.text.cluster_bounded(text, at, limit).end } else { end }
+}
+
+/// Bytes from 128 up are parts of letters such as `ț`, or of emoji.
+priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b >= 128 }
+
+/// Whether a spot touches the line `from..to`.
+priv fn touches(s: Spot, from: u64, to: u64) -> bool { s.start <= to && (s.end > from || s.start >= from) }
+
+priv fn row_has_problem<H: Highlighter>(e: Editor<H>, row: u64) -> bool {
+    let to = line_end(e.text, e.starts, row)
+    for s in e.spots { if touches(s, e.starts[row], to) { return true } }
+    false
+}
+
+/// Replaces the problems. Their positions are in `text`, which may be older than the editor's text:
+/// they are moved past what changed since, and left out where the text was deleted.
+pub fn Editor.set_problems<H: Highlighter>(mut e: Editor<H>, text: str, problems: Vec<Problem>) {
+    let starts: Vec<u64> = []
+    index_lines(text, mut starts)
+    e.spots.clear()
+    for p in problems {
+        let at = byte_of(text, starts, p.line, p.column)
+        e.spots.push(Spot { start: at, end: at, message: p.message.clone() })
+    }
+    follow_change(mut e.spots, change_between(text, e.text))
+    e.spots.sort_by(|a: Spot, b: Spot| -> std.Ordering { a.start.cmp(b.start) })
+    // The compiler only gives a point.
+    for s in mut e.spots {
+        let row = row_of(e.starts, s.start)
+        let from = e.starts[row]
+        mark_line(mut e.colours, e.text, e.starts, row, mut e.marks)
+        let string_end = s.start
+        for m in e.marks { if m.kind is .String && from + m.start <= s.start && s.start < from + m.end { string_end = from + m.end } }
+        s.end = problem_end(e.text, s.start, line_end(e.text, e.starts, row), string_end)
+    }
+}
+
+pub fn Editor.problem_count<H: Highlighter>(e: Editor<H>) -> u64 { e.spots.len() }
+
+/// The message for the caret's line: the last problem up to the caret, or the line's first.
+pub fn Editor.problem_here<H: Highlighter>(e: Editor<H>) -> Option<str> {
+    let row = caret_row(e)
+    let from = e.starts[row]
+    let to = line_end(e.text, e.starts, row)
+    let found: Option<u64> = .None
+    for i in 0..e.spots.len() {
+        if touches(e.spots[i], from, to) && (found is .None || e.spots[i].start <= e.caret()) { found = .Some(i) }
+    }
+    if found is .Some(i) { .Some(e.spots[i].message.clone()) } else { .None }
+}
+
+/// Moves to the next problem after the caret, or the first. Returns false if there are none.
+pub fn Editor.next_problem<H: Highlighter>(mut e: Editor<H>) -> bool {
+    if e.spots.len() == 0 { return false }
+    let to = e.spots[0].start
+    for s in e.spots { if s.start > e.caret() { to = s.start; break } }
+    e.goto(to)
+    true
+}
+
+/// Moves to the last problem before the caret, or the last. Returns false if there are none.
+pub fn Editor.previous_problem<H: Highlighter>(mut e: Editor<H>) -> bool {
+    if e.spots.len() == 0 { return false }
+    let to = e.spots[e.spots.len() - 1].start
+    for i in 0..e.spots.len() { if e.spots[i].start < e.caret() { to = e.spots[i].start } }
+    if to >= e.caret() { to = e.spots[e.spots.len() - 1].start }
+    e.goto(to)
+    true
+}

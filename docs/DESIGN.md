@@ -1,0 +1,191 @@
+# Design
+
+## Phase 0: how to draw the editor
+
+### Recommendation
+
+**Keep `TextInputState` for editing, and give `View.input_box` only the visible lines** (variant D). This is a mix of the two options we started with.
+
+- The text, caret keys, paste and undo stay in `TextInputState`, so we don't rebuild them.
+- Redraw time doesn't grow with the file.
+- `tui.run`, the hardware cursor, focus and `View.input_span` all keep working.
+- The widget controls what is shown, so it can expand tabs and pad the current line.
+
+Speed alone doesn't decide this. Every variant is far below the 16.7 ms of a 60 Hz frame at 10,000 lines.
+
+### What was compared
+
+| | Editing state | Drawing |
+|---|---|---|
+| A | `TextInputState` | `tui.text_input` with the whole document, visible lines highlighted |
+| A2 | `TextInputState` | as A, whole document highlighted |
+| B | our own, over `ui.doc` | a canvas, visible lines only |
+| C | our own, over `ui.doc` | `View.input_box`, visible lines only |
+| D | `TextInputState` | `View.input_box`, visible lines only |
+
+Tests check that all five show the same text, and that C and D match A in the style of every cell and in the cursor position.
+
+### Draw times
+
+Microseconds, with the view at the end of the document. "Redraw" is an unchanged frame. "Key" is typing one character and drawing. Each figure is the median of seven runs, and each run is the median of 300 frames.
+
+| Variant | Redraw 100 | Redraw 2,000 | Redraw 10,000 | Key 100 | Key 2,000 | Key 10,000 |
+|---|--:|--:|--:|--:|--:|--:|
+| A | 66 | 123 | 491 | 54 | 124 | 498 |
+| A2 | 41 | 258 | 1668 | 40 | 364 | 1180 |
+| B | 23 | 24 | 25 | 25 | 41 | 102 |
+| C | 58 | 58 | 60 | 63 | 79 | 144 |
+| **D** | 48 | 51 | 57 | 42 | 53 | 151 |
+
+The slowest 95th percentile in any run was 1.9 ms (A2).
+
+**How far to trust these:** the machine was a shared 4-core cloud VM (Xeon, 2.1 GHz), and medians moved by up to 2x between runs. The growth with file size is clear. Small gaps, such as C against D or A against A2 at 100 lines, are noise. The times cover building, layout, painting and encoding, but not the terminal itself. The spike's highlighter only knows keywords, and B, C and D don't scroll sideways yet. The spike is in the commit "Phase 0: compare ways to draw the editor".
+
+`tui.run` also rebuilds the layout before each key in a batch, so variants that pass the whole document pay that cost more than once during fast typing or key repeat.
+
+### Why not the others
+
+- **A, `text_input`:** fast enough for normal files, but redraw grows with the file. It also can't show tabs, and the gutter can't read the scroll offset through the public API.
+- **B, canvas:** the fastest, by about 0.03 ms a frame. In return we would write our own event loop, because `tui.run` never paints canvases, and rebuild caret movement and paste. That makes a poor widget: every app using it would need the same loop.
+- **C, our own state:** as fast as D, but rebuilds what `TextInputState` already has.
+
+### Cost of D: placing the caret
+
+`TextInputState` has no caret setter ([UPSTREAM.md](UPSTREAM.md), item 1). D gets around that by pressing arrow keys. It uses only public API, leaves undo alone, reaches every grapheme in the test, and takes about 0.5 ms to cross 10,000 lines. It is still a stand-in for a missing function, so it should live in one place and go away once `set_caret` exists.
+
+If upstream refuses a setter, C is the fallback. The drawing code is the same.
+
+## Facts checked against 0.0.20
+
+| Claim | Result |
+|---|---|
+| `TextInputState` has text, cursor, scrolling, paste and undo | True. Enter returns `Submit` even in multiline mode, so the editor inserts the newline. Tab and Page Up/Down aren't handled. |
+| `input_span` styles ranges of the last input | True. It colours text cells only, so highlighting a full line needs padding. |
+| There is no selection | True. Shift with an arrow key is ignored. |
+| `text_input` passes the whole document on each draw | True, and it costs about 0.5 ms at 10,000 lines. |
+| First diagnostic line ends with `at FILE:LINE:COL (expr N)` | Only for `check` errors. `load` errors, such as syntax errors and unknown names, have no `(expr N)`. |
+| Columns are 1-based and count characters | True, tested with Romanian letters and emoji. |
+| Exit code 1 with valid JSON means there are errors | True. |
+
+Load errors also stop the check, so type errors stay hidden until they are fixed.
+
+## Phase 1: the editor
+
+### Parts
+
+- `stafr/` is the widget: `Editor` holds the state, `Editor.handle_key` and `Editor.paste` change it, `stafr.editor` draws it. Its package `caps` allow only reading the environment, so it can't open files or start programs.
+- `editor/` is the program. `file.blood` loads and saves, `app.blood` has the keys, questions and status bar, `main.blood` starts it.
+
+### Highlighting
+
+Blood's `syntax` package does the lexing. The widget keeps the lexer state at the start of each line it has passed. An edit throws away the states below it, and drawing lexes only as far as the last visible line. A property test compares this with lexing from scratch after random edits.
+
+### Saving
+
+- "Changed on disk" compares contents, not times, so touching a file gives no false warning and a change within the same clock tick is not missed. It costs one extra read per save. A change made between that read and the rename is not noticed.
+- An existing file is saved with `Fs.write`, which is atomic, flushed to disk and keeps the permissions. A new file is saved with `Fs.write_atomic`, because `Fs.write` would give it mode 0600. That one is atomic but not flushed.
+- An atomic save renames a new file over the old one. That would silently replace a read-only file, so the save first opens the file for writing and stops if that fails. Symbolic links are followed. Other hard links keep the old contents.
+- A file whose lines all end in `\r\n` keeps those endings. Mixed endings are left alone, and each `\r` shows as `�`.
+
+### Undo
+
+The limit is 10,000 edits or 64 MiB. A typed character is one edit ([UPSTREAM.md](UPSTREAM.md), item 5).
+
+### Speed
+
+The whole program at 120 by 40 in a release build, typical of three runs. "Jump" goes from the first line to the last, which lexes the whole file once.
+
+| Lines | Redraw | Type one character | Jump to the end |
+|--:|--:|--:|--:|
+| 100 | 0.12 ms | 0.12 ms | 0.7 ms |
+| 2,000 | 0.12 ms | 0.15 ms | 2.4 ms |
+| 10,000 | 0.12 ms | 0.32 ms | 10 ms |
+
+## Phase 2: compiler errors
+
+### Running the check
+
+- `check.blood` runs one worker thread for the whole session. A save sends it a request. It runs `blood --json check --all-errors` in the workspace folder (or the package folder, if there is no workspace), reads the JSON and sends the result back through the channel that `tui.run` reads. `terminal.WakeChannel` wakes the screen.
+- Every 50 ms the worker looks for a newer request, or for the program quitting. Either kills the running check with its process group. Each result carries the number of its request, and the app ignores all but the newest.
+- Killing a check doesn't seem to harm Blood's store: after 30 hard kills at different moments, the next check gave the right errors.
+- A test runs the real worker with a shell script in place of the compiler, so it covers replacing and stopping without depending on how fast `blood` is.
+
+### Showing errors
+
+- The widget knows nothing about compilers. `Editor.set_problems(text, problems)` takes lines, columns and messages, plus the text they refer to. That text can be older than the one on screen, because typing goes on during a check. The widget works out what changed since and moves the problems along.
+- After that, problems move with each edit. One whose text is deleted goes away. The others stay until the next check, even if the edit fixed them.
+- The compiler gives a point, not a range. The widget marks the string there, or the word, or one character. At the end of a line there is nothing to underline, so only the gutter shows it.
+- Syntax errors and unknown names hide type errors until they are fixed, so the count can go up after a fix.
+- Two rows above the status bar hold the message while the file has errors. They stay on lines without errors, so the text doesn't jump. A message longer than two rows is cut off.
+
+## Phase 3: the widget
+
+### Selection
+
+- `TextInputState` has no selection, so `Editor` keeps an anchor byte, and the selection runs from there to the caret. Any edit drops it, undo included.
+- Typing, Enter, Tab, deleting and pasting replace the selection with one `replace_range`, so one undo brings it back.
+- Selected and found text uses the terminal's own text colour. Syntax colours, comments above all, are too faint on the selection colours to read well.
+- A selected line break shows as one selected space, so empty lines in a selection are visible.
+
+### Clipboard
+
+- The widget only gives out text. The program sends it to the terminal with OSC 52, which works over SSH but which some terminals ignore, and there is no way to find out. So Ctrl-V pastes the program's own last copy. Text from other programs comes in through the terminal's paste.
+
+### Search
+
+- It ignores case for all letters with a one-to-one lowercase form, so `ț` finds `Ț`. It doesn't ignore accents: `tara` doesn't find `țara`.
+- Matches are found again after each edit while a search is on. The program's search box ends the search when it closes.
+- The search box is a `tui` overlay, because an overlay takes the focus and gives it back. Disabling the editor's input would move the focus too, but `tui` draws a disabled input without its colours.
+
+### Highlighting
+
+- `Highlighter` is a trait with one function: from a line and the state before it, give marks and the state after it. The editor keeps one state per line, so an edit only repeats the work below it. That needs no knowledge of the language.
+- `Editor` has the highlighter as a type parameter, so calls are direct and a state can be any small value.
+- The editor puts a careless highlighter's marks right: it fills gaps, drops overlaps and never splits a character. A property test covers this.
+- The Blood colours moved to the program. The widget no longer depends on `syntax`.
+
+### Example
+
+`example/main.blood` is compiled and tested by `just gate`, which also checks that the README shows the same text. CI runs `just gate`.
+
+### Speed
+
+The widget alone at 120 by 40 in a release build, without syntax colours, typical of three runs. Every line has four matches of `t` and one of `ț`.
+
+| Lines | Redraw | Redraw with matches | Find `t` | Find `ț` |
+|--:|--:|--:|--:|--:|
+| 100 | 0.09 ms | 0.11 ms | 0.01 ms | 0.04 ms |
+| 2,000 | 0.09 ms | 0.11 ms | 0.09 ms | 0.9 ms |
+| 10,000 | 0.09 ms | 0.11 ms | 0.46 ms | 4.5 ms |
+
+A search with letters outside ASCII is about ten times slower, because it decodes every character. That is still fast enough to run on each key.
+
+## Phase 4: editing comforts
+
+### Changing many lines
+
+- Indenting, commenting and replacing all build a list of small patches and apply them as one `replace_range` over whole lines. So each is one undo step, and `tui` never widens the edit inside a character.
+- The caret and the selection stay on the same text.
+- An edit that keeps the number of lines moves compiler errors line by line. Before, every error in it stretched over all the lines.
+
+### Undo by word
+
+- `tui` keeps one step for each typed character ([UPSTREAM.md](UPSTREAM.md), item 5). The editor counts how many of them belong together and undoes that many.
+- A word and the spaces after it are one step. Moving the caret, Enter, pasting and any other command start a new one.
+- The limit is still 10,000 of `tui`'s steps.
+
+### Brackets
+
+- The pair is marked when the caret is on a bracket or just after one. Brackets in strings and comments don't count, which works for any language because it uses the highlighter's marks.
+- Only brackets of the same kind are counted.
+- Drawing looks through at most 1,000 lines. Ctrl-] looks through the whole file.
+
+### Speed
+
+The widget with Blood's colours at 120 by 40 in a release build, typical of three runs.
+
+| Lines | Redraw | Redraw at a bracket without a match | Ctrl-] through the whole file | Indent all | Comment all | Replace four matches a line |
+|--:|--:|--:|--:|--:|--:|--:|
+| 100 | 0.14 ms | 0.22 ms | 0.08 ms | 0.04 ms | 0.04 ms | 0.04 ms |
+| 2,000 | 0.14 ms | 0.9 ms | 2.2 ms | 0.6 ms | 0.5 ms | 0.5 ms |
+| 10,000 | 0.15 ms | 0.9 ms | 13 ms | 2.6 ms | 2.9 ms | 2.8 ms |

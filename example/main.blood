@@ -1,0 +1,53 @@
+/// A code editor in a terminal, with its own colours for a small language.
+namespace example
+
+/// Colours `#` comments. A language with comments over several lines would remember here whether
+/// it is inside one.
+@derive(Copy)
+struct Hash {}
+
+impl stafr.Highlighter for Hash {
+    fn line(h: Hash, text: view str, mut out: Vec<stafr.Mark>) -> Hash {
+        let start = std.text.find(text, "#") ?? text.len()
+        out.push(stafr.Mark { start, end: text.len(), kind: .Comment })
+        h
+    }
+}
+
+@derive(Copy)
+enum Msg { Nothing }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let editor = stafr.Editor.new("# Type here. Ctrl-Q quits.\nname = \"ț 🛒\"\n", Hash {})
+        let config = tui.RunConfig { mouse: false }
+        let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        let inbox = std.sync.Channel.new<Msg>(1)
+        let code = tui.run(
+            mut rt, mut editor, config, wake, inbox,
+            { mut e, mut v => stafr.editor(mut v, "code", mut e, v.width().to_u64(), v.height().to_u64()) },
+            { mut _e, move _msg => tui.Action.None },
+            { mut e, event, bytes => on_event(mut e, event, bytes) },
+        )
+        let _ = std.sync.Channel.into_vec(move inbox)
+        terminal.WakeChannel.close(move wake)
+        code.to_u8()
+    }
+}
+
+fn on_event(mut e: stafr.Editor<Hash>, event: terminal.Event, bytes: [u8]) -> tui.Action {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            if code == 'q' && mods == terminal.MOD_CTRL { return .Quit }
+            let _ = e.handle_key(tui.KeyEvent { code, mods, kind })
+            .Redraw
+        },
+        .Paste { span } => {
+            let from = span.off.to_u64()
+            e.paste(bytes[from..from + span.len.to_u64()])
+            .Redraw
+        },
+        _ => .None,
+    }
+}
