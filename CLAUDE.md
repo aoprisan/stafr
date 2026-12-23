@@ -13,6 +13,7 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 - `editor/`: the binary, with files, compiler checks, key bindings and Blood's colours.
 - `example/`: the README's example. `just gate` checks that both are the same.
 - `licenses/blood/`: Blood's notices, which each release must include. Copy them again when the toolchain changes.
+- `tools/release-cc`: the compiler wrapper for release builds.
 - `docs/DESIGN.md`: measurements and decisions. `docs/UPSTREAM.md`: problems in Blood or tui.
 
 ## Rules

@@ -15,5 +15,5 @@ The first release, for Blood 0.0.20.
 
 **Known limits**
 - The Linux programs need glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12.
-- The macOS program is for Apple chips and isn't signed. macOS may refuse to open one that was downloaded with a browser. One downloaded with `curl` opens.
+- The macOS program needs macOS 15 and an Apple chip, and isn't signed. macOS may refuse to open one that was downloaded with a browser. One downloaded with `curl` opens.
 - The colours for light terminals haven't been tried in a real one.

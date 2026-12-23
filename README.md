@@ -6,7 +6,7 @@ A small terminal code editor for [Blood](https://github.com/anomalyco/blood), wr
 
 ## Install
 
-[Releases](https://github.com/aoprisan/stafr/releases) have the program for Linux (Intel and ARM, glibc 2.34 or newer) and macOS (Apple chips). Set `platform` to `linux-x86_64`, `linux-arm64` or `macos-arm64`:
+[Releases](https://github.com/aoprisan/stafr/releases) have the program for Linux (Intel and ARM, glibc 2.34 or newer) and macOS 15 or newer (Apple chips). Set `platform` to `linux-x86_64`, `linux-arm64` or `macos-arm64`:
 
 ```sh
 platform=linux-x86_64

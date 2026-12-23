@@ -5,7 +5,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", justfile, workspace.blood, package.lock]
+    paths: [".github/workflows/release.yml", "tools/**", justfile, workspace.blood, package.lock]
 
 permissions:
   contents: read
@@ -35,9 +35,16 @@ jobs:
       - run: just setup
       - run: just gate
       - run: just package "$PLATFORM"
+      - name: Try the packed program
+        run: |
+          mkdir try && tar -xzf dist/*.tar.gz -C try
+          try/*/stafr --version
       - name: Try it on the oldest supported Linux
         if: runner.os == 'Linux'
-        run: docker run --rm -v "$PWD/bin:/bin/stafr-bin:ro" ubuntu:22.04 /bin/stafr-bin/stafr --version
+        run: |
+          for image in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$(echo "$PWD"/try/*):/try:ro" "$image" /try/stafr --version
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}

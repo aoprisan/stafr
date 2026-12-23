@@ -40,9 +40,14 @@ version: build
     grep -qF "tag: \"v$want\"" README.md || { echo "README.md: not tag v$want"; exit 1; }
 
 # Packs the program for a release, such as `just package linux-x86_64`.
-package PLATFORM: build
+# Builds for older processors and Linux systems too, so it differs from `just build`.
+package PLATFORM:
     #!/usr/bin/env bash
     set -euo pipefail
+    export BLOOD_CPU=generic
+    if [ "$(uname -s)" = Linux ]; then export BLOOD_CC="$PWD/tools/release-cc"; fi
+    mkdir -p bin
+    blood build editor.main -o bin/stafr --release
     name=stafr-$(bin/stafr --version | sed 's/^stafr //')-{{PLATFORM}}
     mkdir -p "dist/$name"
     cp -R bin/stafr LICENSE README.md CHANGELOG.md licenses "dist/$name/"
