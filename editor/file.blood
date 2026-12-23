@@ -6,7 +6,7 @@ pub struct File {
     /// As typed, for messages.
     pub name: str
     /// With symbolic links followed, so a save replaces the file and not a link to it.
-    priv path: str
+    pub path: str
     /// `None` when there was no file.
     priv disk: Option<Vec<u8>>
     /// Every line ended in `\r\n`. The editor works with `\n`, and a save puts them back.

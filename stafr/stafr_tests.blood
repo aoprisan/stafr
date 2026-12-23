@@ -241,6 +241,110 @@ test "highlight ranges never overlap or split a character, and match a fresh lex
     }
 }
 
+test "problem marks follow random edits and never split a character" {
+    verify.property(name: "problems", seed: 4, trials: 200) { mut t =>
+        let e = Editor.new("fn ăț() {\n    \"🛒 ș\"\n}\n", "blood")
+        let app = tui.TestApp.new<Msg>(COLS, ROWS)
+        let checked = e.text().to_owned()
+        let good = true
+        for _i in 0..t.uint_span(1, 40) {
+            if t.pick(6) == 0 { checked = e.text().to_owned() }
+            random_step(mut e, mut t)
+            if t.pick(4) == 0 {
+                let found: Vec<Problem> = []
+                for _p in 0..t.pick(4) {
+                    found.push(Problem { line: t.uint_span(0, 8), column: t.uint_span(0, 12), message: "ț" })
+                }
+                e.set_problems(checked, found)
+            }
+            let _ = app.draw { mut v => editor<Msg>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
+            good = good && ranges_ok(e.shown, e.runs)
+            for s in e.spots {
+                good = good && s.start <= s.end && s.end <= e.text.len()
+                    && e.text.is_char_boundary(s.start) && e.text.is_char_boundary(s.end)
+            }
+        }
+        good
+    }
+}
+
+test "a computed change turns the old text into the new one" {
+    verify.property(name: "change", seed: 5, trials: 300) { mut t =>
+        let pieces = ["ș", "ț", "ă", "â", "🛒", "🎉", "a", "\n"]
+        let old = ""
+        let new = ""
+        for _i in 0..t.pick(8) { old.push(pieces[t.pick(pieces.len())]) }
+        for _i in 0..t.pick(8) { new.push(pieces[t.pick(pieces.len())]) }
+        let c = change_between(old, new)
+        let good = old.is_char_boundary(c.at) && old.is_char_boundary(c.at + c.deleted)
+            && new.is_char_boundary(c.at) && new.is_char_boundary(c.at + c.inserted)
+        if good {
+            good = "${old[0..c.at]}${new[c.at..c.at + c.inserted]}${old[c.at + c.deleted..old.len()]}" == new
+        }
+        good
+    }
+}
+
+fn problem(line: u64, column: u64, message: str) -> Problem { Problem { line, column, message: message.clone() } }
+
+fn Rig.underlined(r: Rig, col: u64, row: u64) -> bool {
+    terminal.cell_style(r.app.rt.grid, col, row).attr.bits & ui.tokens.ATTR_UNDERLINE != 0
+}
+
+test "marks a problem in the text and the gutter, counting characters" {
+    let r = rig("fn ăț() {\n  f(\"🛒ș\", totul)\n}")
+    r.e.set_problems(r.e.text().to_owned(), [problem(2, 11, "nu există"), problem(2, 5, "text")])
+    r.draw()
+    assert r.app.row(0) == " 1 fn ăț() {" && r.app.row(1) == "!2   f(\"🛒ș\", totul)"
+    assert r.colour(0, 1) == DARK.problem.to_term() && r.colour(15, 1) == DARK.problem.to_term()
+    // `f(`, then the string over cells 7 to 11, `, `, the word over 14 to 18, `)`.
+    for col in 3u64..20 { assert r.underlined(col, 1) == ((col >= 7 && col < 12) || (col >= 14 && col < 19)) }
+    assert !r.underlined(3, 0)
+}
+
+test "a problem at the end of a line or past the text still shows in the gutter" {
+    let r = rig("a = \nb")
+    r.e.set_problems("a = \nb", [problem(1, 99, "missing"), problem(99, 1, "end")])
+    r.draw()
+    assert r.app.row(0) == "!1 a =" && r.app.row(1) == "!2 b"
+}
+
+test "shows the message for the caret's line and moves between problems" {
+    let r = rig("one two\nș\nthree")
+    assert !r.e.next_problem() && !r.e.previous_problem() && r.e.problem_here() is .None
+    r.e.set_problems("one two\nș\nthree", [problem(3, 1, "C"), problem(1, 5, "B"), problem(1, 1, "A")])
+    assert r.e.problem_count() == 3
+    assert r.e.problem_here() == .Some("A")
+    assert r.e.next_problem() && r.e.position() == (1, 5) && r.e.problem_here() == .Some("B")
+    assert r.e.next_problem() && r.e.position() == (3, 1) && r.e.problem_here() == .Some("C")
+    assert r.e.next_problem() && r.e.position() == (1, 1)
+    assert r.e.previous_problem() && r.e.position() == (3, 1)
+    assert r.e.previous_problem() && r.e.position() == (1, 5)
+    r.key(terminal.KEY_DOWN)
+    assert r.e.problem_here() is .None
+}
+
+test "problems move with edits, and go when their text is deleted" {
+    let r = rig("a\nbad\nz")
+    r.e.set_problems("a\nbad\nz", [problem(2, 1, "B")])
+    r.keys("ț\n")
+    assert r.app.row(1) == " 2 a" && r.app.row(2) == "!3 bad" && r.underlined(3, 2)
+    let _ = r.e.next_problem()
+    for _i in 0..2 { r.key(terminal.KEY_DELETE) }
+    assert r.e.problem_count() == 1
+    r.key(terminal.KEY_DELETE)
+    assert r.e.problem_count() == 0 && r.app.row(2) == " 3"
+}
+
+test "problems found in an older text land in the right place" {
+    let r = rig("bad\nș\nworse")
+    let checked = r.e.text().to_owned()
+    r.keys("// 🛒\n")
+    r.e.set_problems(checked, [problem(1, 1, "B"), problem(3, 1, "W")])
+    r.draw()
+    assert r.app.row(0) == " 1 // 🛒" && r.app.row(1) == "!2 bad" && r.app.row(3) == "!4 worse"
+}
+
 test "the cursor is always on screen, on the caret's row" {
     verify.property(name: "cursor", seed: 3, trials: 150) { mut t =>
         let e = Editor.new(numbered(20), "blood")

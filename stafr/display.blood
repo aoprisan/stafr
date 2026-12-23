@@ -68,7 +68,7 @@ priv fn push_line(
     while at < to && col < right {
         let g = glyph_at(text, at, to, col, method)
         while m < marks.len() && from + marks[m].end <= at { m += 1 }
-        let kind = if m < marks.len() { marks[m].kind } else { Kind.Plain }
+        let (kind, problem) = if m < marks.len() { (marks[m].kind, marks[m].problem) } else { (Kind.Plain, false) }
         let start = shown.len()
         let after = col + g.width
         if col >= left && after <= right && text.byte(at) != '\t' {
@@ -83,20 +83,20 @@ priv fn push_line(
                 filled += b - a
             }
         }
-        push_run(mut runs, start, shown.len(), kind)
+        push_run(mut runs, start, shown.len(), kind, problem)
         col = after
         at = g.end
     }
     filled
 }
 
-priv fn push_run(mut runs: Vec<Mark>, start: u64, end: u64, kind: Kind) {
+priv fn push_run(mut runs: Vec<Mark>, start: u64, end: u64, kind: Kind, problem: bool) {
     if end == start { return }
     let n = runs.len()
-    if n > 0 && runs[n - 1].end == start && runs[n - 1].kind == kind {
+    if n > 0 && runs[n - 1].end == start && runs[n - 1].kind == kind && runs[n - 1].problem == problem {
         runs[n - 1].end = end
     } else {
-        runs.push(Mark { start, end, kind })
+        runs.push(Mark { start, end, kind, problem })
     }
 }
 

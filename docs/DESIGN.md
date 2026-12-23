@@ -101,8 +101,24 @@ The whole program at 120 by 40 in a release build, typical of three runs. "Jump"
 | 2,000 | 0.12 ms | 0.15 ms | 2.4 ms |
 | 10,000 | 0.12 ms | 0.32 ms | 10 ms |
 
+## Phase 2: compiler errors
+
+### Running the check
+
+- `check.blood` runs one worker thread for the whole session. A save sends it a request. It runs `blood --json check --all-errors` in the workspace folder (or the package folder, if there is no workspace), reads the JSON and sends the result back through the channel that `tui.run` reads. `terminal.WakeChannel` wakes the screen.
+- Every 50 ms the worker looks for a newer request, or for the program quitting. Either kills the running check with its process group. Each result carries the number of its request, and the app ignores all but the newest.
+- Killing a check doesn't seem to harm Blood's store: after 30 hard kills at different moments, the next check gave the right errors.
+- A test runs the real worker with a shell script in place of the compiler, so it covers replacing and stopping without depending on how fast `blood` is.
+
+### Showing errors
+
+- The widget knows nothing about compilers. `Editor.set_problems(text, problems)` takes lines, columns and messages, plus the text they refer to. That text can be older than the one on screen, because typing goes on during a check. The widget works out what changed since and moves the problems along.
+- After that, problems move with each edit. One whose text is deleted goes away. The others stay until the next check, even if the edit fixed them.
+- The compiler gives a point, not a range. The widget marks the string there, or the word, or one character. At the end of a line there is nothing to underline, so only the gutter shows it.
+- Syntax errors and unknown names hide type errors until they are fixed, so the count can go up after a fix.
+- Two rows above the status bar hold the message while the file has errors. They stay on lines without errors, so the text doesn't jump. A message longer than two rows is cut off.
+
 ## For later phases
 
-- Phase 2: `tui.run` takes messages from a channel, and `terminal.WakeChannel` wakes it, so a background check can report back without polling.
 - Phase 3: highlighting comes from a language name for now. It has to become something the caller supplies.
 - `tui.run` quits on Ctrl-C unless the app handles it. Ctrl-C shows a hint for now and is free for copy in Phase 3.

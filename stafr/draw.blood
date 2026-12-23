@@ -14,6 +14,7 @@ pub struct Palette {
     pub comment: tui.Color
     pub attribute: tui.Color
     pub function: tui.Color
+    pub problem: tui.Color
 }
 
 pub const DARK: Palette = Palette {
@@ -27,6 +28,7 @@ pub const DARK: Palette = Palette {
     comment: tui.Color.hex(0x7F848E),
     attribute: tui.Color.hex(0x56B6C2),
     function: tui.Color.hex(0x61AFEF),
+    problem: tui.Color.hex(0xFF6B70),
 }
 
 pub const LIGHT: Palette = Palette {
@@ -40,6 +42,7 @@ pub const LIGHT: Palette = Palette {
     comment: tui.Color.hex(0x75777D),
     attribute: tui.Color.hex(0x0A7285),
     function: tui.Color.hex(0x2F60D0),
+    problem: tui.Color.hex(0xC4001A),
 }
 
 pub fn Palette.of(p: Palette, kind: Kind) -> tui.Color {
@@ -60,7 +63,7 @@ pub fn palette_for<Msg>(v: tui.View<Msg>) -> Palette {
     if v.theme().mode is .Light { LIGHT } else { DARK }
 }
 
-/// Gutter width in cells: the last line number plus one space on each side.
+/// Gutter width in cells: the last line number, a problem sign before it and a space after.
 priv fn gutter_width(lines: u64) -> u64 { std.text.decimal_len(lines) + 2 }
 
 /// Moves `first` as little as needed to bring `at` into `first..first + size`.
@@ -96,19 +99,23 @@ pub fn editor<Msg>(mut v: tui.View<Msg>, key: str, mut e: Editor, width: u64, he
         let start = e.shown.len()
         mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
         let to = line_end(e.text, e.starts, r)
+        flag_marks(mut e.marks, e.spots, e.starts[r], to)
         let filled = push_line(e.text, e.starts[r], to, e.left, columns, e.method, e.marks, mut e.shown, mut e.runs)
         if r == row {
             let padding = e.shown.len()
             push_spaces(mut e.shown, columns - filled)
-            push_run(mut e.runs, padding, e.shown.len(), .Plain)
+            push_run(mut e.runs, padding, e.shown.len(), .Plain, false)
             line_from = start
             line_to = e.shown.len()
         }
     }
     v.row(tui.Box { width: tui.Sizing.fixed(width.to_u16()), height: tui.Sizing.fixed(height.to_u16()) }) { v =>
-        v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16()), height: .Fill, padding: tui.Insets.x(1) }) { v =>
+        v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v =>
+            for r in e.top..last { v.text(if row_has_problem(e, r) { "!" } else { " " }, tui.TextOptions { foreground: palette.problem }) }
+        }
+        v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16() - 1), height: .Fill, padding: tui.Insets { right: 1 } }) { v =>
             for r in e.top..last {
-                let colour = if r == row { palette.current_gutter } else { palette.gutter }
+                let colour = if row_has_problem(e, r) { palette.problem } else if r == row { palette.current_gutter } else { palette.gutter }
                 v.text("${r + 1}", tui.TextOptions { foreground: colour, width: .Fill, align: .End })
             }
         }
@@ -120,11 +127,12 @@ pub fn editor<Msg>(mut v: tui.View<Msg>, key: str, mut e: Editor, width: u64, he
         })
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to
-            if !current && run.kind is .Plain { continue }
+            if !current && !run.problem && run.kind is .Plain { continue }
             v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), tui.Style {
-                foreground: palette.of(run.kind),
+                foreground: if run.problem { palette.problem } else { palette.of(run.kind) },
                 background: if current { palette.current_line } else { tui.Color.default() },
                 bold: run.kind is .Keyword,
+                underline: run.problem,
             })
         }
     }

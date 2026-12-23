@@ -13,6 +13,8 @@ pub struct Editor {
     priv starts: Vec<u64>
     priv rev: u64
     priv colours: Highlighter
+    /// Reported problems, by position.
+    priv spots: Vec<Spot> = []
     /// First visible row and cell.
     priv top: u64 = 0
     priv left: u64 = 0
@@ -57,9 +59,15 @@ priv fn Editor.sync(mut e: Editor) {
     let rev = e.input.rev()
     if rev == e.rev { return }
     let edit = e.input.take_last_edit()
-    let from = if rev == e.rev + 1 && edit is .Some(last) { row_of(e.starts, last.delta.at) } else { 0 }
-    forget_after(mut e.colours, from)
-    e.text = e.input.text()
+    let text = e.input.text()
+    let change = if rev == e.rev + 1 && edit is .Some(last) {
+        Change { at: last.delta.at, deleted: last.delta.deleted_len, inserted: last.delta.inserted_len }
+    } else {
+        change_between(e.text, text)
+    }
+    forget_after(mut e.colours, row_of(e.starts, change.at))
+    follow_change(mut e.spots, change)
+    e.text = move text
     e.rev = rev
     index_lines(e.text, mut e.starts)
 }

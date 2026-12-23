@@ -267,3 +267,172 @@ test "a save on a real disk keeps the file's permissions and leaves no other fil
         assert held
     }
 }
+
+const F8: str = "\u{1b}[19~"
+const SHIFT_F8: str = "\u{1b}[19;2~"
+
+/// A diagnostic as the compiler prints it.
+fn diagnostic(place: str, message: str) -> str { "[check] rejected $message (app.f) at $place (expr 3)\n --> $place\n  |" }
+
+fn problem(line: u64, column: u64, message: str) -> stafr.Problem { stafr.Problem { line, column, message: message.clone() } }
+
+test "reads where a problem is and what it says" {
+    assert read_diagnostic(diagnostic("app/ț b.blood:5:21", "type_mismatch: look at `a` (expr 1) at x:1:2"))
+        == .Some(("app/ț b.blood", problem(5, 21, "type_mismatch: look at `a` (expr 1) at x:1:2 (app.f)")))
+    assert read_diagnostic("[load] rejected syntax_error: expected ASCII identifier (app/b.blood) at app/b.blood:3:4\n --> x")
+        == .Some(("app/b.blood", problem(3, 4, "syntax_error: expected ASCII identifier (app/b.blood)")))
+    for text in ["", "no place", "bad at x", "bad at x:1", "bad at x:y:2", "bad at x:1:99999999999999999999999"] {
+        assert read_diagnostic(text) is .None
+    }
+}
+
+@derive(std.Json)
+struct Reply { ok: bool, diagnostics: Vec<str> }
+
+test "sorts problems by file, and says why a check gave none" {
+    let mine = diagnostic("app/a.blood:1:4", "unknown_name: `ț`")
+    let other = diagnostic("app/b.blood:1:4", "x")
+    let reply = std.json.encode(Reply { ok: false, diagnostics: [other, mine, "[link] no place"] })
+    assert read_outcome(reply, "app/a.blood") == .Checked {
+        here: [problem(1, 4, "unknown_name: `ț` (app.f)")], elsewhere: 2,
+    }
+    assert read_outcome("{\"ok\":true,\"diagnostics\":[]}", "a") == .Checked { here: [], elsewhere: 0 }
+    assert read_outcome("{\"ok\":false,\"error\":\"no_project\",\"message\":\"no project\"}", "a") == .Failed { why: "no project" }
+    for bad in ["", "thread panicked", "{\"diagnostics\":[1]}", "{}"] {
+        assert read_outcome(bad, "a") == .Failed { why: "blood check gave unexpected output" }
+    }
+}
+
+test "finds the workspace, or else the package, above a file" {
+    provide { std.sys.MemFs } {
+        for folder in ["/w", "/w/app", "/w/app/ui", "/p", "/q"] { std.sys.Fs.create_dir(folder)? }
+        for path in ["/w/workspace.blood", "/w/app/package.blood", "/p/package.blood"] { put(path, "")? }
+        assert request_for("/w/app/ui/a.blood", 7) == .Some(Request { id: 7, root: "/w", path: "app/ui/a.blood" })
+        assert request_for("/p/a.blood", 1) == .Some(Request { id: 1, root: "/p", path: "a.blood" })
+        assert request_for("/a.blood", 1) is .None && request_for("/q/a.blood", 1) is .None
+    }
+}
+
+/// Opens a file in a project and saves it with a problem in it.
+fn open_checked(text: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("/w")?
+    put("/w/workspace.blood", "")?
+    put("/w/a.blood", text)?
+    let r = open_rig("/w/a.blood")?
+    r.send(CTRL_S)
+    r
+}
+
+fn Rig.finish(mut r: Rig, id: u64, move outcome: Outcome) {
+    let _ = r.app.on_message(.CheckDone { id, outcome: move outcome })
+    r.draw()
+}
+
+fn found(line: u64, column: u64, message: str) -> Outcome {
+    .Checked { here: [problem(line, column, message)], elsewhere: 0 }
+}
+
+test "saving asks for a check, and its errors show with their message" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("fn ț() {}\n\nbad\n")?
+        assert r.app.request.take() == .Some(Request { id: 1, root: "/w", path: "a.blood" })
+        assert shows(r, "Checking")
+        r.finish(1, found(3, 1, "nu există ț"))
+        assert shows(r, "1 error") && r.term.row(2) == "!3 bad" && r.term.row(5) == ""
+        r.send(F8)
+        assert r.app.editor.position() == (3, 1) && r.term.row(5) == " nu există ț"
+        r.send(CTRL_S)
+        r.finish(2, .Checked { here: [], elsewhere: 0 })
+        assert shows(r, "No errors") && r.term.row(2) == " 3 bad"
+        r.send(SHIFT_F8)
+        assert shows(r, "No errors to go to")
+    }
+}
+
+test "the result of an older check is ignored" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("bad\n")?
+        r.send("x")
+        r.send(CTRL_S)
+        r.finish(1, found(1, 1, "old"))
+        assert shows(r, "Checking") && r.app.editor.problem_count() == 0
+        r.finish(2, found(1, 1, "new"))
+        assert r.app.editor.problem_here() == .Some("new")
+    }
+}
+
+test "typing during a check moves its errors to the right line" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("bad\n")?
+        r.send("// ș\r")
+        r.finish(1, found(1, 1, "B"))
+        assert r.term.row(0) == " 1 // ș" && r.term.row(1) == "!2 bad"
+    }
+}
+
+test "says when a file can't be checked" {
+    provide { std.sys.MemFs } {
+        let lone = open_rig("/lone.blood")?
+        lone.send(CTRL_S)
+        assert lone.app.request is .None && shows(lone, "Not checked: no Blood project")
+        let prose = open_rig("/notes.md")?
+        prose.send(CTRL_S)
+        assert prose.app.request is .None && !shows(prose, "heck")
+        let r = open_checked("a\n")?
+        r.finish(1, .Failed { why: "can't run blood: not found" })
+        assert shows(r, "Check failed: can't run blood: not found")
+    }
+}
+
+test "counts errors in this file and others" {
+    assert summary(0, 0) == "No errors" && summary(1, 0) == "1 error" && summary(2, 0) == "2 errors"
+    assert summary(0, 1) == "1 error in other files" && summary(2, 3) == "5 errors, 3 in other files"
+}
+
+/// Runs the real checker loop with a shell script as the compiler. The script hangs in `/`.
+const SCRIPT: [str; 3] = ["sh", "-c", "case $$PWD in /) sleep 60;; *) echo '{\"ok\":true,\"diagnostics\":[]}'; exit 1;; esac"]
+
+fn ask(id: u64, root: str) -> Request { Request { id, root: root.clone(), path: "a.blood" } }
+
+test "a newer request replaces a running check, and closing stops one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let requests = std.sync.Channel.unbounded<Request>()
+        let results = std.sync.Channel.unbounded<Msg>()
+        let begun = std.perf.now_ns()
+        let first = scope {
+            let checker = fork { serve_checks(requests, SCRIPT) { move msg => let _ = results.send(move msg) } }
+            let _ = requests.try_send(ask(1, "/"))
+            // Give the first one time to start.
+            std.sys.Clock.sleep(std.time.millis(200))
+            let _ = requests.try_send(ask(2, "/usr"))
+            let first = results.recv_timeout(20_000_000_000)
+            let _ = requests.try_send(ask(3, "/"))
+            std.sys.Clock.sleep(std.time.millis(200))
+            std.sync.Channel.close(requests)
+            std.tasks.Task.join_ok(move checker)
+            move first
+        }
+        let took = std.perf.now_ns() - begun
+        let left = std.sync.Channel.into_vec(move results).len()
+        let _ = std.sync.Channel.into_vec(move requests)
+        assert first is .Ok(.CheckDone { id: 2, outcome: .Checked { elsewhere: 0, .. } })
+        assert left == 0 && took < 20_000_000_000
+    }
+}
+
+test "a missing compiler is reported, not fatal" {
+    provide { std.sys.SystemProcess } {
+        let requests = std.sync.Channel.unbounded<Request>()
+        let results: Vec<str> = []
+        let _ = requests.try_send(ask(1, "/"))
+        std.sync.Channel.close(requests)
+        serve_checks(requests, ["no-such-stafr-compiler"]) { move msg =>
+            match move msg {
+                .CheckDone { outcome: .Failed { why }, .. } => results.push(why),
+                .CheckDone { outcome: .Checked { .. }, .. } => results.push("checked"),
+            }
+        }
+        let _ = std.sync.Channel.into_vec(move requests)
+        assert results.len() == 1 && results[0].starts_with("can't run no-such-stafr-compiler: ")
+    }
+}

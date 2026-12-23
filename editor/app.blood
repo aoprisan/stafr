@@ -1,9 +1,6 @@
 /// The editor program: key bindings, questions and the status bar around the widget.
 namespace editor
 
-@derive(Copy)
-pub enum Msg { Nothing }
-
 /// A question in the status bar. While one is open, keys answer it instead of typing.
 @derive(std.Eq, Copy)
 pub enum Question {
@@ -22,6 +19,12 @@ pub struct App {
     pub question: Question
     /// A message shown until the next key.
     pub note: str
+    /// The check that is wanted next. The program hands it to the checker.
+    pub request: Option<Request> = .None
+    /// The newest check. Results of older ones are ignored.
+    priv last_check: u64 = 0
+    /// How the newest check stands, for the status bar.
+    pub check_state: str = ""
 }
 
 pub fn App.new(move file: File, move text: str) -> App {
@@ -61,6 +64,15 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         a.question = .Quit
         return .Redraw
     }
+    let next = terminal.KEY_F1 + 7
+    if (ctrl && key.code == 'n') || (key.code == next && key.mods == 0) {
+        if !a.editor.next_problem() { a.note = "No errors to go to" }
+        return .Redraw
+    }
+    if (ctrl && key.code == 'p') || (key.code == next && key.mods == terminal.MOD_SHIFT) {
+        if !a.editor.previous_problem() { a.note = "No errors to go to" }
+        return .Redraw
+    }
     if ctrl && key.code == 'c' {
         a.note = "Ctrl-Q quits"
         return .Redraw
@@ -92,7 +104,9 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
         .Done => {
             a.saved = a.editor.text().to_owned()
             a.note = "Saved"
-            if then_quit { .Quit } else { .Redraw }
+            if then_quit { return .Quit }
+            a.want_check()
+            .Redraw
         },
         .ChangedOnDisk => {
             a.question = .Overwrite { then_quit }
@@ -105,12 +119,58 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
     }
 }
 
+/// Asks for a check of the file just saved.
+priv fn App.want_check(mut a: App) needs { std.sys.Fs } {
+    if !a.file.path.ends_with(".blood") { return }
+    a.last_check += 1
+    a.request = request_for(a.file.path, a.last_check)
+    a.check_state = if a.request is .Some(_) { "Checking" } else { "Not checked: no Blood project" }
+}
+
+/// Takes a message from the checker.
+pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
+    match move msg {
+        .CheckDone { id, outcome } => {
+            if id != a.last_check { return .None }
+            match move outcome {
+                .Checked { here, elsewhere } => {
+                    // The check read the saved text. The editor may have moved on.
+                    a.editor.set_problems(a.saved, here)
+                    a.check_state = summary(here.len(), elsewhere)
+                },
+                .Failed { why } => { a.check_state = "Check failed: $why" },
+            }
+            .Redraw
+        },
+    }
+}
+
+priv fn summary(here: u64, elsewhere: u64) -> str {
+    let total = here + elsewhere
+    if total == 0 { return "No errors" }
+    let count = if total == 1 { "1 error" } else { "$total errors" }
+    if elsewhere == 0 { count } else if here == 0 { "$count in other files" } else { "$count, $elsewhere in other files" }
+}
+
+/// Rows for error messages. They stay while there are errors, so the text doesn't jump.
+const MESSAGE_ROWS: u64 = 2
+
 pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
     v.col(tui.Box.fill()) { v =>
-        stafr.editor<Msg>(mut v, "code", mut a.editor, width, if height > 1 { height - 1 } else { 1 })
+        let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
+        let rows = if height > 1 { height - 1 - messages } else { 1 }
+        stafr.editor<Msg>(mut v, "code", mut a.editor, width, rows)
+        if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
         draw_status(mut v, a)
+    }
+}
+
+priv fn draw_message(mut v: tui.View<Msg>, message: str) {
+    let colour = stafr.palette_for<Msg>(v).problem
+    v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(MESSAGE_ROWS.to_u16()), padding: tui.Insets.x(1), clip: true }) { v =>
+        v.text(message, tui.TextOptions { foreground: colour, width: .Fill, wrap: true })
     }
 }
 
@@ -129,6 +189,7 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
             let mark = if a.modified() { " [modified]" } else { "" }
             v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill })
             if a.note != "" { v.text(a.note) }
+            if a.check_state != "" { v.text(a.check_state) }
             v.text("Ln $line, Col $column")
         }
     }

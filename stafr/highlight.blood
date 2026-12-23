@@ -11,6 +11,8 @@ pub struct Mark {
     pub start: u64
     pub end: u64
     pub kind: Kind
+    /// Part of a reported problem.
+    pub problem: bool = false
 }
 
 /// Lexes on demand and remembers the lexer at the start of each line it has passed, so an edit

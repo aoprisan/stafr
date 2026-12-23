@@ -1,0 +1,143 @@
+/// Runs `blood check` for a saved file, away from the thread that draws and reads keys.
+namespace editor
+
+/// How often a running check looks for a newer request.
+const POLL_NS: u64 = 50_000_000
+
+/// A file to check. The result carries the `id` of its request.
+@derive(std.Eq)
+pub struct Request {
+    pub id: u64
+    /// The workspace, or the package if there is none.
+    pub root: str
+    /// The file, relative to `root`, as the compiler names it.
+    pub path: str
+}
+
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    /// Problems in the file, and how many there are in other files.
+    Checked { here: Vec<stafr.Problem>, elsewhere: u64 }
+    Failed { why: str }
+}
+
+pub enum Msg {
+    CheckDone { id: u64, outcome: Outcome }
+}
+
+/// The request for the file at `path`, or nothing if it isn't in a Blood project.
+pub fn request_for(path: str, id: u64) -> Option<Request> needs { std.sys.Fs } {
+    for marker in ["workspace.blood", "package.blood"] {
+        let folder = std.path.parent(path) ?? ""
+        while folder != "" {
+            let found = std.sys.Fs.exists(std.path.join(folder, marker)) ?? false
+            if found { return .Some(Request { id, path: std.path.relative(folder, path), root: move folder }) }
+            folder = std.path.parent(folder) ?? ""
+        }
+    }
+    .None
+}
+
+pub const CHECK: [str; 4] = ["blood", "--json", "check", "--all-errors"]
+
+/// Serves requests until the channel closes. A newer request, or closing the channel, kills a
+/// running check. `command` is the program and its arguments. `report` runs on this thread.
+pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], report: |move Msg| -> ()) needs { std.sys.Process } {
+    loop {
+        let request = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        // Only the newest one matters.
+        while requests.len() > 0 { if requests.try_recv() is .Ok(newer) { request = newer } }
+        let output = try {
+            run_check(requests, command, request.root)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                report(.CheckDone { id: request.id, outcome: .Failed { why: "can't run ${command[0]}: ${kind.message()}" } })
+                continue
+            },
+        }
+        if output is .Some(json) { report(.CheckDone { id: request.id, outcome: read_outcome(json, request.path) }) }
+    }
+}
+
+/// The checker's output, or nothing if it was killed because something newer came.
+priv fn run_check(requests: std.sync.Channel<Request>, words: [str], root: str) -> Option<Vec<u8>> needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(words[0])
+    for word in words[1..words.len()] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, root)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    let out = std.bytes.Bytes.new()
+    loop {
+        if requests.is_closed() || requests.len() > 0 {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+        let read = try {
+            child.read_stdout_within(mut out, POLL_NS)?
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            e => {
+                std.sys.IoChild.abort(move child)
+                fail e
+            },
+        }
+        if read == 0 { break }
+    }
+    // Exit code 1 only means that there are errors. The output says the rest.
+    let _ = std.sys.IoChild.close_exit(move child)?
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// Reads the checker's JSON. `path` is the file being edited.
+priv fn read_outcome(json: [u8], path: str) -> Outcome {
+    try {
+        let root = std.json.Cursor.new(json)
+        let here: Vec<stafr.Problem> = []
+        let elsewhere = 0u64
+        if root.opt_field("diagnostics")? is .Some(list) {
+            while list.next_elem()? is .Some(item) {
+                let found = read_diagnostic(item.as_str()?)
+                if found is .Some((file, problem)) && file == path {
+                    here.push(problem.clone())
+                } else {
+                    elsewhere += 1
+                }
+            }
+        }
+        if here.len() == 0 && elsewhere == 0 && !root.field("ok")?.as_bool()? {
+            // No project, a broken manifest, a wrong toolchain and so on.
+            return .Failed { why: root.opt_str("message")?.unwrap_or("blood check gave no reason") }
+        }
+        .Checked { here: move here, elsewhere }
+    } catch {
+        std.json.Bad { .. } => .Failed { why: "blood check gave unexpected output" },
+    }
+}
+
+/// Splits a diagnostic into its file and problem, or gives nothing if it names no place.
+priv fn read_diagnostic(text: str) -> Option<(str, stafr.Problem)> {
+    try { .Some(parse_diagnostic(text)?) } catch {
+        std.NotFound { .. } => .None,
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+/// The first line reads `[stage] rejected code: message (name) at FILE:LINE:COLUMN (expr N)`.
+/// Only errors from the check stage end in `(expr N)`.
+priv fn parse_diagnostic(text: str) -> (str, stafr.Problem) fails { std.NotFound, std.Malformed, std.Overflow } {
+    let line: view str = text[0..std.text.find(text, "\n") ?? text.len()]
+    let end = if line.ends_with(")") { std.text.rfind(line, " (expr ") ?? line.len() } else { line.len() }
+    let at = std.text.rfind(line[0..end], " at ")?
+    let place: view str = line[at + 4..end]
+    let second = std.text.rfind(place, ":")?
+    let first = std.text.rfind(place[0..second], ":")?
+    let number = std.text.parse_u64(place[first + 1..second])?
+    let column = std.text.parse_u64(place[second + 1..place.len()])?
+    let intro = "] rejected "
+    let found = std.text.find(line[0..at], intro) ?? at
+    let from = if found < at { found + intro.len() } else { 0 }
+    let message: view str = line[from..at]
+    let file: view str = place[0..first]
+    (file.to_owned(), stafr.Problem { line: number, column, message: message.to_owned() })
+}
