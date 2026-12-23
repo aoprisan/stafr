@@ -5,6 +5,10 @@ export PATH := env("HOME") + "/.blood/bin:" + env("PATH")
 default:
     @just --list
 
+# Downloads the packages in package.lock. Needed once, and after the lock changes.
+setup:
+    blood pkg fetch
+
 check:
     blood check --all-errors
 

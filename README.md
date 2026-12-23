@@ -7,6 +7,7 @@ A small terminal code editor for [Blood](https://github.com/anomalyco/blood), wr
 You need Blood 0.0.20, Clang 16 or newer, and [just](https://just.systems).
 
 ```sh
+just setup     # download the packages, once
 just run FILE  # build and open a file
 just gate      # check, lint, test and build
 ```
@@ -86,10 +87,15 @@ What you can call on an `Editor`:
 - **Colours for a language:** implement `Highlighter`, as the example does. `line` gets one line and returns the state for the next one. [editor/colours.blood](editor/colours.blood) wraps Blood's own `syntax` package this way. For no colours, pass `stafr.Plain {}`.
 - **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` as the last argument of `stafr.editor`.
 
-To add it to your project, for Blood 0.0.20:
+To add it to your project, for Blood 0.0.20, put this in `package.blood` and run `blood pkg lock`:
 
-```sh
-blood pkg add github:aoprisan/stafr --branch main --path stafr --caps .Env --allow-ffi
+```
+    deps: [
+        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", branch: "main", path: "stafr" }, caps: [.Env], allow_ffi: true },
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+    ]
+    ffi: Ffi {}
 ```
 
 ## Keys
