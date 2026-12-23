@@ -1,0 +1,13 @@
+/// Phase 0 spike: throwaway code that compares three ways to draw an editor. See docs/DESIGN.md.
+Package {
+    name: "spike"
+    version: "0.1.0"
+    entry: "spike.main"
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "ui.doc", source: .Blood, caps: [] },
+        Dep { name: "ui.tokens", source: .Blood, caps: [] },
+    ]
+    ffi: Ffi {}
+}

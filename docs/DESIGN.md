@@ -1,0 +1,76 @@
+# Design
+
+## Phase 0: how to draw the editor
+
+### Recommendation
+
+**Keep `TextInputState` for editing, and give `View.input_box` only the visible lines** (variant D). This is a mix of the two options we started with.
+
+- The text, caret keys, paste and undo stay in `TextInputState`, so we don't rebuild them.
+- Redraw time doesn't grow with the file.
+- `tui.run`, the hardware cursor, focus and `View.input_span` all keep working.
+- The widget controls what is shown, so it can expand tabs and pad the current line.
+
+Speed alone doesn't decide this. Every variant is far below the 16.7 ms of a 60 Hz frame at 10,000 lines.
+
+### What was compared
+
+| | Editing state | Drawing |
+|---|---|---|
+| A | `TextInputState` | `tui.text_input` with the whole document, visible lines highlighted |
+| A2 | `TextInputState` | as A, whole document highlighted |
+| B | our own, over `ui.doc` | a canvas, visible lines only |
+| C | our own, over `ui.doc` | `View.input_box`, visible lines only |
+| D | `TextInputState` | `View.input_box`, visible lines only |
+
+Tests check that all five show the same text, and that C and D match A in the style of every cell and in the cursor position.
+
+### Draw times
+
+Microseconds, with the view at the end of the document. "Redraw" is an unchanged frame. "Key" is typing one character and drawing. Each figure is the median of seven runs, and each run is the median of 300 frames.
+
+| Variant | Redraw 100 | Redraw 2,000 | Redraw 10,000 | Key 100 | Key 2,000 | Key 10,000 |
+|---|--:|--:|--:|--:|--:|--:|
+| A | 66 | 123 | 491 | 54 | 124 | 498 |
+| A2 | 41 | 258 | 1668 | 40 | 364 | 1180 |
+| B | 23 | 24 | 25 | 25 | 41 | 102 |
+| C | 58 | 58 | 60 | 63 | 79 | 144 |
+| **D** | 48 | 51 | 57 | 42 | 53 | 151 |
+
+The slowest 95th percentile in any run was 1.9 ms (A2).
+
+**How far to trust these:** the machine was a shared 4-core cloud VM (Xeon, 2.1 GHz), and medians moved by up to 2x between runs. The growth with file size is clear. Small gaps, such as C against D or A against A2 at 100 lines, are noise. The times cover building, layout, painting and encoding, but not the terminal itself. The spike's highlighter only knows keywords, and B, C and D don't scroll sideways yet. Run `just bench` to repeat them.
+
+`tui.run` also rebuilds the layout before each key in a batch, so variants that pass the whole document pay that cost more than once during fast typing or key repeat.
+
+### Why not the others
+
+- **A, `text_input`:** fast enough for normal files, but redraw grows with the file. It also can't show tabs, and the gutter can't read the scroll offset through the public API.
+- **B, canvas:** the fastest, by about 0.03 ms a frame. In return we would write our own event loop, because `tui.run` never paints canvases, and rebuild caret movement and paste. That makes a poor widget: every app using it would need the same loop.
+- **C, our own state:** as fast as D, but rebuilds what `TextInputState` already has.
+
+### Cost of D: placing the caret
+
+`TextInputState` has no caret setter ([UPSTREAM.md](UPSTREAM.md), item 1). D gets around that by pressing arrow keys. It uses only public API, leaves undo alone, reaches every grapheme in the test, and takes about 0.5 ms to cross 10,000 lines. It is still a stand-in for a missing function, so it should live in one place and go away once `set_caret` exists.
+
+If upstream refuses a setter, C is the fallback. The drawing code is the same.
+
+## Facts checked against 0.0.20
+
+| Claim | Result |
+|---|---|
+| `TextInputState` has text, cursor, scrolling, paste and undo | True. Enter returns `Submit` even in multiline mode, so the editor inserts the newline. Tab and Page Up/Down aren't handled. |
+| `input_span` styles ranges of the last input | True. It colours text cells only, so highlighting a full line needs padding. |
+| There is no selection | True. Shift with an arrow key is ignored. |
+| `text_input` passes the whole document on each draw | True, and it costs about 0.5 ms at 10,000 lines. |
+| First diagnostic line ends with `at FILE:LINE:COL (expr N)` | Only for `check` errors. `load` errors, such as syntax errors and unknown names, have no `(expr N)`. |
+| Columns are 1-based and count characters | True, tested with Romanian letters and emoji. |
+| Exit code 1 with valid JSON means there are errors | True. |
+
+Load errors also stop the check, so type errors stay hidden until they are fixed.
+
+## For Phase 1
+
+- Blood's own `syntax` package has a line-by-line Blood lexer. Try it before writing a highlighter.
+- Raise the undo limit: the default is 64 edits, and each typed character is one edit.
+- `tui.run` quits on Ctrl-C unless the app handles it. This matters for copy in Phase 3.

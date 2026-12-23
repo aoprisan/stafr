@@ -1,0 +1,124 @@
+/// Draw-time measurements for the four variants.
+namespace spike
+
+const COLS: u16 = 120
+const ROWS: u16 = 40
+const WARMUP: u64 = 20
+const SAMPLES: u64 = 300
+
+@derive(Copy, Eq, Show)
+pub enum Variant { TextInput, TextInputAllMarks, Canvas, Window, Hybrid }
+
+priv fn Variant.label(v: Variant) -> str {
+    match v {
+        .TextInput => "A  text_input, visible marks",
+        .TextInputAllMarks => "A2 text_input, all marks",
+        .Canvas => "B  canvas",
+        .Window => "C  input_box, own state",
+        .Hybrid => "D  input_box, TextInputState",
+    }
+}
+
+/// One drawing setup holding the state for every variant.
+pub struct Rig {
+    app: tui.TestApp<Msg>
+    input: tui.TextInputState
+    model: Model
+    hybrid: Hybrid
+    marks: Vec<Mark>
+    variant: Variant
+}
+
+pub fn Rig.new(variant: Variant, text: str, at_top: bool, cols: u16, rows: u16) -> Rig {
+    let input = tui.TextInputState.multiline().with_text(text.clone())
+    let model = Model.new(text)
+    let hybrid = Hybrid.new(text)
+    let last = model.starts.len() - 1
+    if at_top {
+        hybrid.goto(0)
+        // TextInputState cannot place the caret, so walk it up one key at a time.
+        for _i in 0..last { let _ = input.handle_key(tui.KeyEvent { code: terminal.KEY_UP }) }
+    } else {
+        model.goto_line(last)
+    }
+    let rig = Rig { app: tui.TestApp.new<Msg>(cols, rows), input: move input, model: move model, hybrid: move hybrid, marks: [], variant }
+    rig.draw()
+    if !(variant is .Canvas) {
+        let _ = rig.app.press(terminal.KEY_TAB, 0)
+        rig.draw()
+    }
+    rig
+}
+
+pub fn Rig.draw(mut r: Rig) {
+    match r.variant {
+        .TextInput => { let _ = r.app.draw({ mut v => draw_text_input(mut v, mut r.input, mut r.marks, false) }) },
+        .TextInputAllMarks => { let _ = r.app.draw({ mut v => draw_text_input(mut v, mut r.input, mut r.marks, true) }) },
+        .Window => { let _ = r.app.draw({ mut v => draw_window(mut v, mut r.model, mut r.marks) }) },
+        .Hybrid => { let _ = r.app.draw({ mut v => draw_hybrid(mut v, mut r.hybrid, mut r.marks) }) },
+        .Canvas => {
+            let now = r.app.now_ns
+            let _ = r.app.rt.render_with_canvas(now, { mut v => draw_canvas(mut v) }, { d, l, mut g =>
+                let target = tui.Id.root().child("code")
+                tui.paint_canvas(d, l, target, mut g) { area, mut g => paint_canvas_lines(mut r.model, area, mut g, mut r.marks) }
+            })
+        },
+    }
+}
+
+pub fn Rig.key(mut r: Rig) {
+    match r.variant {
+        .TextInput | .TextInputAllMarks => { let _ = r.input.handle_key(tui.KeyEvent { code: 'x' }) },
+        .Hybrid => { let _ = r.hybrid.input.handle_key(tui.KeyEvent { code: 'x' }) },
+        .Canvas | .Window => r.model.insert("x"),
+    }
+}
+
+/// Median and 95th percentile of `SAMPLES` frames, in nanoseconds.
+priv fn measure(mut r: Rig, typing: bool) -> (u64, u64) {
+    let times: Vec<u64> = []
+    for i in 0..(WARMUP + SAMPLES) {
+        let start = std.perf.now_ns()
+        if typing { r.key() }
+        r.draw()
+        let spent = std.perf.now_ns() - start
+        if i >= WARMUP { times.push(spent) }
+    }
+    times.sort()
+    (times[SAMPLES / 2], times[SAMPLES * 95 / 100])
+}
+
+/// Formats nanoseconds as microseconds with one decimal, padded to nine columns.
+priv fn micros(ns: u64) -> str {
+    let tenths = (ns + 50) / 100
+    let s = "${tenths / 10}.${tenths % 10}"
+    let out = ""
+    for _i in s.len()..9 { out.push(" ") }
+    out.push(s)
+    out
+}
+
+pub fn bench() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("viewport ${COLS}x${ROWS}, ${SAMPLES} samples, microseconds\n")?
+    std.sys.Stdio.write_out("| variant | lines | view | redraw p50 | redraw p95 | key+draw p50 | key+draw p95 |\n")?
+    std.sys.Stdio.write_out("|---|--:|---|--:|--:|--:|--:|\n")?
+    let sizes: [u64; 3] = [100, 2000, 10000]
+    let variants: [Variant; 5] = [.TextInput, .TextInputAllMarks, .Canvas, .Window, .Hybrid]
+    for variant in variants {
+        for lines in sizes {
+            let text = sample_text(lines)
+            for at_top in [true, false] {
+                let rig = Rig.new(variant, text, at_top, COLS, ROWS)
+                let (d50, d95) = measure(mut rig, false)
+                let (k50, k95) = measure(mut rig, true)
+                let place = if at_top { "top" } else { "end" }
+                std.sys.Stdio.write_out("| ${variant.label()} | $lines | $place |${micros(d50)} |${micros(d95)} |${micros(k50)} |${micros(k95)} |\n")?
+            }
+        }
+    }
+    let input = tui.TextInputState.multiline().with_text(sample_text(10000))
+    let start = std.perf.now_ns()
+    for _i in 0u64..9999 { let _ = input.handle_key(tui.KeyEvent { code: terminal.KEY_UP }) }
+    let spent = std.perf.now_ns() - start
+    std.sys.Stdio.write_out("caret from line 10000 to line 1 by key presses:${micros(spent)}\n")?
+}
