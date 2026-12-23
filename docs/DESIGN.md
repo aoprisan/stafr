@@ -189,3 +189,8 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 | 100 | 0.14 ms | 0.22 ms | 0.08 ms | 0.04 ms | 0.04 ms | 0.04 ms |
 | 2,000 | 0.14 ms | 0.9 ms | 2.2 ms | 0.6 ms | 0.5 ms | 0.5 ms |
 | 10,000 | 0.15 ms | 0.9 ms | 13 ms | 2.6 ms | 2.9 ms | 2.8 ms |
+
+## Moving and duplicating lines
+
+- Both are one undo step, and the caret and the selection go along, so pressing the key again goes on with the same lines.
+- Compiler errors move with their line. An undo only sees which bytes changed, so after undoing a move, errors in those lines may be on the wrong one until the next save.
