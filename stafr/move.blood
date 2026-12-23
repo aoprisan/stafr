@@ -1,0 +1,61 @@
+/// Moving and duplicating whole lines.
+namespace stafr
+
+/// Swaps the caret's line, or the selected lines, with the line above or below, as one undo step.
+/// The caret, the selection and any problems go along. Returns false at the end of the text.
+pub fn Editor.move_lines<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
+    let (first, last) = chosen_rows(e)
+    if if down { last + 1 >= e.starts.len() } else { first == 0 } { return false }
+    // The upper and the lower part, with one line break between them.
+    let split = if down { last } else { first - 1 }
+    let from = e.starts[if down { first } else { first - 1 }]
+    let upper_end = line_end(e.text, e.starts, split)
+    let to = line_end(e.text, e.starts, if down { last + 1 } else { last })
+    let out = e.text[upper_end + 1..to].clone()
+    out.push("\n")
+    out.push(e.text[from..upper_end])
+    // Up to the end of the line break, because `tui` widens an edit that ends inside `\r\n`.
+    let end = if to < e.text.len() { out.push("\n"); to + 1 } else { to }
+
+    let lower = to - upper_end
+    let upper = upper_end + 1 - from
+    let selection = e.selection()
+    let caret = e.caret()
+    let other = if selection is .Some(s) { if s.start == caret { s.end } else { s.start } } else { caret }
+    let spots = e.spots.clone()
+    for s in mut spots { swap_spot(mut s, from, upper_end, to) }
+    // Going to the next problem needs them in order.
+    spots.sort_by(|a: Spot, b: Spot| -> std.Ordering { a.start.cmp(b.start) })
+
+    let _ = e.input.replace_range(from, end, out)
+    sync(mut e)
+    e.spots = move spots
+    if down { e.select(other + lower, caret + lower) } else { e.select(other - upper, caret - upper) }
+    true
+}
+
+/// Moves a problem along when the bytes `from..split` and `split + 1..to` change places.
+priv fn swap_spot(mut s: Spot, from: u64, split: u64, to: u64) {
+    if s.start < from || s.start > to { return }
+    let length = s.end - s.start
+    let part_end = if s.start <= split { split } else { to }
+    // One that reaches past its part keeps only its place.
+    if s.end > part_end { length = 0 }
+    s.start = if s.start <= split { s.start + (to - split) } else { s.start - (split + 1 - from) }
+    s.end = s.start + length
+}
+
+/// Repeats the caret's line, or the selected lines, below. The caret and the selection go to the copy.
+pub fn Editor.duplicate_lines<H: Highlighter>(mut e: Editor<H>) {
+    let (first, last) = chosen_rows(e)
+    let from = e.starts[first]
+    let copy = e.text[from..line_end(e.text, e.starts, last)].clone()
+    copy.push("\n")
+    let selection = e.selection()
+    let caret = e.caret()
+    let other = if selection is .Some(s) { if s.start == caret { s.end } else { s.start } } else { caret }
+    // The same text as a copy below, and the caret only has to move by its length.
+    let _ = e.input.replace_range(from, from, copy)
+    sync(mut e)
+    e.select(other + copy.len(), caret + copy.len())
+}

@@ -205,7 +205,7 @@ const PIECES: [str; 16] = ["a", "ș", "ț ă", "🛒", "👨‍👩‍👧", "\u
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(18) {
+    match t.pick(20) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -230,6 +230,8 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
             let _ = e.handle_key(tui.KeyEvent { code: codes[t.pick(3)] })
         },
         16 => { let _ = e.goto_bracket() },
+        17 => { let _ = e.move_lines(t.pick(2) == 0) },
+        18 => e.duplicate_lines(),
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
 }
@@ -765,4 +767,87 @@ test "problems stay on their own line when several lines change at once" {
     assert e.next_problem() && e.position() == (1, 10) && e.problem_here() == .Some("b")
     assert e.next_problem() && e.position() == (2, 10) && e.problem_here() == .Some("d")
     assert e.next_problem() && e.position() == (3, 8) && e.problem_here() == .Some("e")
+}
+
+test "Alt-Up and Alt-Down move lines, and stop at the ends" {
+    let alt = terminal.MOD_ALT
+    let r = rig("ă\nțț\n\n🛒")
+    r.e.goto(5)
+    r.key(terminal.KEY_UP, alt)
+    assert r.e.text() == "țț\nă\n\n🛒" && r.e.position() == (1, 2)
+    r.key(terminal.KEY_UP, alt)
+    assert r.e.text() == "țț\nă\n\n🛒" && r.e.selection() is .None
+    for _i in 0..5 { r.key(terminal.KEY_DOWN, alt) }
+    assert r.e.text() == "ă\n\n🛒\nțț" && r.e.position() == (4, 2)
+    r.key('z', CTRL)
+    assert r.e.text() == "ă\n\nțț\n🛒"
+    // A selection moves whole, with the caret on the same side.
+    let r = rig("ă\nb\nc\nd")
+    r.e.select(4, 2)
+    r.key(terminal.KEY_DOWN, alt)
+    assert r.e.text() == "c\nă\nb\nd"
+    r.key(terminal.KEY_DOWN, alt)
+    assert r.e.text() == "c\nd\nă\nb"
+    assert r.e.selected_text() == "\nb" && r.e.position() == (3, 2)
+}
+
+test "Ctrl-D duplicates lines below" {
+    let r = rig("ă\nț 🛒")
+    r.e.goto(5)
+    r.key('d', CTRL)
+    assert r.e.text() == "ă\nț 🛒\nț 🛒" && r.e.position() == (3, 2)
+    r.key('z', CTRL)
+    assert r.e.text() == "ă\nț 🛒"
+    r.e.select_all()
+    r.key('d', CTRL)
+    assert r.e.text() == "ă\nț 🛒\nă\nț 🛒" && r.e.selected_text() == "ă\nț 🛒" && r.e.position() == (4, 4)
+}
+
+test "problems go along with moved lines" {
+    let text = "ă b\nc d\ne f"
+    let e = Editor.new(text.clone(), Sample {})
+    e.set_problems(text, [problem(1, 3, "b"), problem(2, 3, "d"), problem(3, 1, "e")])
+    e.goto(0)
+    assert e.move_lines(true) && e.text() == "c d\nă b\ne f"
+    e.goto(0)
+    assert e.next_problem() && e.position() == (1, 3) && e.problem_here() == .Some("d")
+    assert e.next_problem() && e.position() == (2, 3) && e.problem_here() == .Some("b")
+    assert e.next_problem() && e.position() == (3, 1) && e.problem_here() == .Some("e")
+}
+
+test "moving lines there and back changes nothing, and keeps the selected text" {
+    verify.property(name: "move", seed: 10, trials: 400) { mut t =>
+        let text = ""
+        for _i in 0..t.pick(16) { text.push(["a", "ș", "🛒", "\n", "\n", "\u{301}"][t.pick(6)]) }
+        let e = Editor.new(text.clone(), Sample {})
+        // Not from the start of a line, which would leave out the last line.
+        e.select(t.uint_span(0, text.len()), t.uint_span(0, text.len()))
+        let picked = e.selected_text()
+        let down = t.pick(2) == 0
+        let (first, last) = chosen_rows(e)
+        let good = true
+        if e.move_lines(down) {
+            let kept = e.selected_text()
+            let (a, b) = chosen_rows(e)
+            if kept == picked {
+                good = a == (if down { first + 1 } else { first - 1 }) && b - a == last - first
+                    && e.move_lines(!down) && e.text() == text
+            } else {
+                // At the end of the text there is no line break to select after the last line.
+                good = "$kept\n" == picked && down && last + 2 == e.starts.len()
+                let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+                good = good && e.text() == text
+            }
+        }
+        good
+    }
+}
+
+test "a problem over several moved lines keeps only its place" {
+    // "aa\nb": the parts are bytes 0 to 2 and 3 to 4, and become "b\naa".
+    for (start, end, want_start, want_end) in [(1u64, 2u64, 3u64, 4u64), (1, 4, 3, 3), (3, 4, 0, 1), (3, 9, 0, 0), (7, 9, 7, 9)] {
+        let s = Spot { start, end, message: "ț" }
+        swap_spot(mut s, 0, 2, 4)
+        assert (s.start, s.end) == (want_start, want_end)
+    }
 }

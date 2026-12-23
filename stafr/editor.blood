@@ -175,7 +175,11 @@ pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) ->
     if key.kind == terminal.KEY_RELEASE { return false }
     let before = (e.input.rev(), e.caret(), e.anchor)
     let selected = e.selection()
-    if moves_caret(key.code) {
+    if key.mods == terminal.MOD_ALT && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
+        let _ = e.move_lines(key.code == terminal.KEY_DOWN)
+    } else if key.mods == terminal.MOD_CTRL && key.code == 'd' {
+        e.duplicate_lines()
+    } else if moves_caret(key.code) {
         let start = e.caret()
         if key.mods == 0 && key.code == terminal.KEY_LEFT && selected is .Some(s) {
             e.goto(s.start)

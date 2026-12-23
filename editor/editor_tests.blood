@@ -583,3 +583,14 @@ test "comments lines and follows brackets" {
         assert r.app.editor.text() == "x" && shows(r, "only work in .blood")
     }
 }
+
+test "moves and duplicates lines from the keyboard" {
+    provide { std.sys.MemFs } {
+        put("/a", "ț\n🛒")?
+        let r = open_rig("/a")?
+        r.send("\u{1b}[1;3B")
+        assert r.app.editor.text() == "🛒\nț"
+        r.send("\u{4}")
+        assert r.app.editor.text() == "🛒\nț\nț" && shows(r, "Ln 3")
+    }
+}
