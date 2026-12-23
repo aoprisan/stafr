@@ -1,13 +1,16 @@
-/// Phase 0 spike: throwaway code that compares three ways to draw an editor. See docs/DESIGN.md.
+/// A code editor widget for `tui`. It can't touch files or start programs: `caps` only allows
+/// reading the environment, which `terminal` needs.
 Package {
-    name: "spike"
+    name: "stafr"
     version: "0.1.0"
-    entry: "spike.main"
+    caps: [.Env]
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "ui.doc", source: .Blood, caps: [] },
         Dep { name: "ui.tokens", source: .Blood, caps: [] },
+        Dep { name: "syntax", source: .Blood, caps: [] },
+        Dep { name: "verify", source: .Blood, caps: [], allow_ffi: true },
     ]
     ffi: Ffi {}
 }

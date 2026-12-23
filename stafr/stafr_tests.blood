@@ -1,0 +1,259 @@
+/// Headless tests of the widget.
+namespace stafr
+
+@derive(Copy)
+enum Msg { Nothing }
+
+struct Rig {
+    app: tui.TestApp<Msg>
+    e: Editor
+}
+
+const COLS: u16 = 30
+const ROWS: u16 = 6
+
+fn rig(text: str) -> Rig {
+    let r = Rig { app: tui.TestApp.new<Msg>(COLS, ROWS), e: Editor.new(text.clone(), "blood") }
+    r.draw()
+    let _ = r.app.press(terminal.KEY_TAB, 0)
+    r.draw()
+    r
+}
+
+fn Rig.draw(mut r: Rig) {
+    let _ = r.app.draw { mut v => editor<Msg>(mut v, "code", mut r.e, COLS.to_u64(), ROWS.to_u64()) }
+}
+
+fn Rig.key(mut r: Rig, code: u32, mods: u8 = 0) {
+    let _ = r.e.handle_key(tui.KeyEvent { code, mods })
+    r.draw()
+}
+
+fn Rig.keys(mut r: Rig, text: str) {
+    for c in std.text.chars(text) { r.key(if c == '\n' { terminal.KEY_ENTER } else { c }) }
+}
+
+fn Rig.colour(r: Rig, col: u64, row: u64) -> terminal.Color { terminal.cell_style(r.app.rt.grid, col, row).fg }
+
+fn Rig.cursor(r: Rig) -> (u64, u64) { (r.app.rt.grid.cursor_col, r.app.rt.grid.cursor_row) }
+
+fn numbered(count: u64) -> str {
+    let out = ""
+    for i in 1..count + 1 { if i > 1 { out.push("\n") }; out.push("line $i") }
+    out
+}
+
+test "shows text, line numbers and the cursor" {
+    let r = rig("pub fn ăț() 🛒\n\n// gata")
+    assert r.app.row(0) == " 1 pub fn ăț() 🛒"
+    assert r.app.row(1) == " 2"
+    assert r.app.row(2) == " 3 // gata"
+    assert r.cursor() == (3, 0)
+    r.key(terminal.KEY_END)
+    assert r.cursor() == (17, 0)
+    assert r.e.position() == (1, 14)
+}
+
+test "colours each kind of code" {
+    let r = rig("@inline fn go(x: u8) {\n  \"ăț 🛒\" 12 // 🎉")
+    let want = [(3u64, 0u64, Kind.Attribute), (11, 0, .Keyword), (14, 0, .Function), (20, 0, .Type), (5, 1, .String), (13, 1, .Number), (16, 1, .Comment)]
+    for (col, row, kind) in want { assert r.colour(col, row) == DARK.of(kind).to_term() }
+    // Plain text looks the same on the current line and off it.
+    assert r.colour(12, 1) == r.colour(10, 0) && !(r.colour(12, 1) == DARK.string.to_term())
+}
+
+test "a multi-line string is coloured to its end, also after edits above it" {
+    let r = rig("let s = \"\"\"\nfn a\n\"\"\"\nfn b")
+    assert r.colour(3, 1) == DARK.string.to_term()
+    assert r.colour(3, 3) == DARK.keyword.to_term()
+    r.keys("// ")
+    assert r.colour(3, 1) == DARK.keyword.to_term()
+    r.key('z', terminal.MOD_CTRL)
+    r.key('z', terminal.MOD_CTRL)
+    r.key('z', terminal.MOD_CTRL)
+    assert r.colour(3, 1) == DARK.string.to_term()
+}
+
+test "marks the whole current line and only that line" {
+    let r = rig("ab\ncd")
+    r.key(terminal.KEY_DOWN)
+    let bg = DARK.current_line.to_term()
+    for col in 3u64..COLS.to_u64() {
+        assert terminal.cell_style(r.app.rt.grid, col, 1).bg == bg
+        assert !(terminal.cell_style(r.app.rt.grid, col, 0).bg == bg)
+    }
+}
+
+test "scrolls down and up with the gutter" {
+    let r = rig(numbered(100))
+    r.key(terminal.KEY_PAGE_DOWN)
+    assert r.e.position() == (7, 1)
+    assert r.app.row(5) == "   7 line 7"
+    r.key(terminal.KEY_END, terminal.MOD_CTRL)
+    assert r.app.row(5) == " 100 line 100"
+    assert r.app.row(0) == "  95 line 95"
+    r.key(terminal.KEY_PAGE_UP)
+    assert r.e.position() == (94, 8)
+    assert r.app.row(0) == "  94 line 94"
+    r.key(terminal.KEY_HOME, terminal.MOD_CTRL)
+    assert r.app.row(0) == "   1 line 1"
+}
+
+test "scrolls sideways, and a wide character cut by the edge leaves a space" {
+    let r = rig("🛒bcdefghijklmnopqrstuvwxyz0123456789")
+    r.key(terminal.KEY_END)
+    // 27 columns of code: the last one is for the cursor.
+    assert r.app.row(0) == " 1 klmnopqrstuvwxyz0123456789"
+    assert r.cursor() == (29, 0)
+    r.key(terminal.KEY_HOME)
+    for _i in 0u64..26 { r.key(terminal.KEY_RIGHT) }
+    assert r.app.row(0) == " 1  bcdefghijklmnopqrstuvwxyz0"
+}
+
+test "tabs and control characters are visible and the cursor follows them" {
+    let r = rig("\ta\tb\n\u{1b}[31mx")
+    assert r.app.row(0) == " 1     a   b"
+    assert r.app.row(1) == " 2 \u{FFFD}[31mx"
+    r.key(terminal.KEY_RIGHT)
+    assert r.cursor() == (7, 0)
+    r.key(terminal.KEY_END)
+    assert r.cursor() == (12, 0)
+}
+
+test "Enter keeps the indent and adds a step after a bracket" {
+    let r = rig("")
+    r.keys("fn ă() {\nlet x = f(\n1\n")
+    assert r.e.text() == "fn ă() {\n    let x = f(\n        1\n        "
+}
+
+test "a closing brace moves back one step" {
+    let r = rig("")
+    r.keys("a {\nb\n}")
+    assert r.e.text() == "a {\n    b\n}"
+    r.keys("\nx }")
+    assert r.e.text() == "a {\n    b\n}\nx }"
+}
+
+test "Tab inserts four spaces, and pasted tabs and line breaks are kept" {
+    let r = rig("")
+    r.key(terminal.KEY_TAB)
+    assert r.e.text() == "    "
+    r.e.paste(b"\xc4\x83\r\tb\r\nc\x1b[31m")
+    assert r.e.text() == "    ă\n    b\nc"
+    r.key('z', terminal.MOD_CTRL)
+    assert r.e.text() == "    "
+}
+
+test "goto reaches every character without adding undo steps" {
+    let text = "ținută 🛒\n\n\tab\nșah 🎉 gata"
+    let e = Editor.new(text.clone(), "blood")
+    let at = 0u64
+    while at < text.len() {
+        e.goto(at)
+        assert e.caret() == at
+        at = std.text.next_grapheme(text, at)
+    }
+    e.goto(999)
+    assert e.caret() == text.len()
+    e.goto(0)
+    assert e.caret() == 0
+    assert e.text() == text && e.input.undo_len() == 0
+}
+
+test "works in very small sizes" {
+    // One cell shows the padding of the gutter. Four by two shows the caret's character.
+    for (cols, rows, last) in [(1u16, 1u16, ""), (3, 1, " 2"), (4, 2, " 2 c")] {
+        let app = tui.TestApp.new<Msg>(cols, rows)
+        let e = Editor.new("🛒ab\ncd", "blood")
+        let _ = app.draw { mut v => editor<Msg>(mut v, "code", mut e, cols.to_u64(), rows.to_u64()) }
+        e.goto(7)
+        let _ = app.draw { mut v => editor<Msg>(mut v, "code", mut e, cols.to_u64(), rows.to_u64()) }
+        assert app.row(rows.to_u64() - 1) == last
+    }
+}
+
+const PIECES: [str; 16] = ["a", "ș", "ț ă", "🛒", "👨‍👩‍👧", "\u{301}", "\n", "    ", "\t", "\"", "\"\"\"", "// ", "@inline ", "fn x() {", "}", "12"]
+
+/// One random edit or move, made the way a user would.
+fn random_step(mut e: Editor, mut t: std.Tape) {
+    match t.pick(8) {
+        0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
+        3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
+        4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
+        5 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_DELETE }) },
+        6 => { let _ = e.handle_key(tui.KeyEvent { code: '}' }) },
+        _ => e.goto(t.uint_span(0, e.text().len())),
+    }
+}
+
+test "undoing every edit restores the text" {
+    verify.property(name: "undo", seed: 1, trials: 200) { mut t =>
+        let start = "fn ăț() {\n    \"🛒\"\n}\n"
+        let e = Editor.new(start.clone(), "blood")
+        // Each step makes at most one edit, far fewer than UNDO_EDITS.
+        for _i in 0..t.uint_span(1, 80) { random_step(mut e, mut t) }
+        let after = e.text().to_owned()
+        let edits = e.input.undo_len()
+        for _i in 0..edits { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
+        let undone = e.text() == start
+        for _i in 0..edits { let _ = e.handle_key(tui.KeyEvent { code: 'y', mods: terminal.MOD_CTRL }) }
+        undone && e.text() == after
+    }
+}
+
+test "undo stops at the limit and keeps the rest" {
+    let e = Editor.new("", "blood")
+    for _i in 0..UNDO_EDITS + 5 { let _ = e.handle_key(tui.KeyEvent { code: 'x' }) }
+    assert e.input.undo_len() == UNDO_EDITS
+    for _i in 0..UNDO_EDITS + 5 { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
+    assert e.text() == "xxxxx"
+}
+
+/// Ranges are in order, don't overlap, and start and end between characters.
+fn ranges_ok(text: str, marks: Vec<Mark>) -> bool {
+    let last = 0u64
+    for m in marks {
+        if m.start < last || m.end <= m.start || m.end > text.len() { return false }
+        if !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) { return false }
+        last = m.end
+    }
+    true
+}
+
+test "highlight ranges never overlap or split a character, and match a fresh lexer" {
+    verify.property(name: "highlight", seed: 2, trials: 200) { mut t =>
+        let e = Editor.new("let s = \"\"\"\nș 🛒\n\"\"\"\n", "blood")
+        let app = tui.TestApp.new<Msg>(COLS, ROWS)
+        let good = true
+        for _i in 0..t.uint_span(1, 40) {
+            random_step(mut e, mut t)
+            let _ = app.draw { mut v => editor<Msg>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
+            good = good && ranges_ok(e.shown, e.runs)
+            let fresh = Editor.new(e.text().to_owned(), "blood")
+            for row in 0..e.starts.len() {
+                mark_line(mut e.colours, e.text, e.starts, row, mut e.marks)
+                mark_line(mut fresh.colours, fresh.text, fresh.starts, row, mut fresh.marks)
+                let line: view str = e.text[e.starts[row]..line_end(e.text, e.starts, row)]
+                good = good && ranges_ok(line, e.marks) && e.marks == fresh.marks
+            }
+        }
+        good
+    }
+}
+
+test "the cursor is always on screen, on the caret's row" {
+    verify.property(name: "cursor", seed: 3, trials: 150) { mut t =>
+        let e = Editor.new(numbered(20), "blood")
+        let app = tui.TestApp.new<Msg>(COLS, ROWS)
+        let good = true
+        for _i in 0..t.uint_span(1, 40) {
+            random_step(mut e, mut t)
+            let _ = app.draw { mut v => editor<Msg>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
+            let row = caret_row(e)
+            let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
+            good = good && row >= e.top && row < e.top + ROWS.to_u64()
+                && col >= e.left && col - e.left < COLS.to_u64() - gutter_width(e.starts.len())
+        }
+        good
+    }
+}

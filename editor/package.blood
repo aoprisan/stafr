@@ -1,0 +1,12 @@
+/// The `stafr` program: files, key bindings and the status bar around the widget.
+Package {
+    name: "editor"
+    version: "0.1.0"
+    entry: "editor.main"
+    deps: [
+        Dep { name: "stafr", source: .Workspace, caps: [.Env], allow_ffi: true },
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+    ]
+    ffi: Ffi {}
+}

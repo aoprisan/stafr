@@ -1,0 +1,82 @@
+/// Loading and saving one file without losing anyone's changes.
+namespace editor
+
+/// A file being edited and what this program last saw on disk.
+pub struct File {
+    /// As typed, for messages.
+    pub name: str
+    /// With symbolic links followed, so a save replaces the file and not a link to it.
+    priv path: str
+    /// `None` when there was no file.
+    priv disk: Option<Vec<u8>>
+    /// Every line ended in `\r\n`. The editor works with `\n`, and a save puts them back.
+    priv crlf: bool
+}
+
+pub enum Saved {
+    Done
+    /// Someone else changed, created or deleted the file. Nothing was written.
+    ChangedOnDisk
+    Failed { why: str }
+}
+
+/// Reads the file, or starts a new one if there is none. Returns it with its text, or says why not.
+pub fn open_file(name: str) -> std.Result<(File, str), str> needs { std.sys.Fs } {
+    try {
+        let path = std.sys.Fs.resolve(name)?
+        let disk = read_disk(path)?
+        let raw = match disk {
+            .Some(bytes) => std.text.from_utf8_slice(bytes)?,
+            .None => "",
+        }
+        let crlf = all_crlf(raw)
+        let text = if crlf { std.text.replace(raw, "\r\n", "\n") } else { raw.clone() }
+        .Ok((File { name: name.clone(), path, disk: move disk, crlf }, move text))
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("$name: ${kind.message()}"),
+        std.Malformed { .. } => .Err("$name: not a UTF-8 text file"),
+    }
+}
+
+/// Replaces the file in one step, so a crash leaves the old or the new version, never a part.
+/// Refuses if the file on disk isn't what this program last saw, unless `overwrite` is set.
+pub fn File.save(mut f: File, text: str, overwrite: bool) -> Saved needs { std.sys.Fs } {
+    try {
+        let now = read_disk(f.path)?
+        if !overwrite && now != f.disk { return .ChangedOnDisk }
+        let out = if f.crlf { std.text.replace(text, "\n", "\r\n") } else { text.clone() }
+        let buffer = std.bytes.Bytes.with_capacity(out.len())
+        buffer.push_str(out)
+        let bytes = std.bytes.Bytes.into_vec(move buffer)
+        if now is .Some(_) {
+            // A rename would replace even a read-only file, so ask to open it for writing first.
+            std.sys.Fs.close(std.sys.Fs.open(f.path, .WriteOnly)?)?
+            // Keeps the file's permissions.
+            std.sys.Fs.write(f.path, bytes)?
+        } else {
+            // `write` would give a new file mode 0600. This uses 0644, less the umask.
+            std.sys.Fs.write_atomic(f.path, bytes)?
+        }
+        f.disk = .Some(move bytes)
+        .Done
+    } catch {
+        std.sys.IoError { kind, .. } => .Failed { why: kind.message() },
+    }
+}
+
+priv fn read_disk(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        e => fail e,
+    }
+}
+
+priv fn all_crlf(text: str) -> bool {
+    let pairs = std.text.count(text, "\r\n")
+    pairs > 0 && pairs == std.text.count(text, "\n")
+}
+
+/// Whether there is nothing on disk yet.
+pub fn File.is_new(f: File) -> bool { f.disk is .None }

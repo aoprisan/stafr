@@ -1,0 +1,40 @@
+/// `stafr FILE` edits one file in the terminal.
+namespace editor
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: stafr FILE")
+            return 2
+        }
+        if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+            std.sys.Stdio.eprintln("stafr: needs a terminal")
+            return 2
+        }
+        match move open_file(args[0]) {
+            .Ok((file, text)) => edit(App.new(move file, move text)),
+            .Err(why) => {
+                std.sys.Stdio.eprintln("stafr: $why")
+                1
+            },
+        }
+    }
+}
+
+priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let config = tui.RunConfig { mouse: false, title: "stafr" }
+    let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let state = move app
+    let wake = terminal.WakeChannel.open()
+    let inbox = std.sync.Channel.new<Msg>(1)
+    let code = tui.run(
+        mut rt, mut state, config, wake, inbox,
+        { mut a, mut v => a.draw(mut v) },
+        { mut _a, move _m => tui.Action.None },
+        { mut a, event, rx => a.on_event(event, rx) },
+    )
+    let _ = std.sync.Channel.into_vec(move inbox)
+    terminal.WakeChannel.close(move wake)
+    code.to_u8()
+}

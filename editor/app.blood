@@ -1,0 +1,135 @@
+/// The editor program: key bindings, questions and the status bar around the widget.
+namespace editor
+
+@derive(Copy)
+pub enum Msg { Nothing }
+
+/// A question in the status bar. While one is open, keys answer it instead of typing.
+@derive(std.Eq, Copy)
+pub enum Question {
+    None
+    /// Quit with unsaved changes?
+    Quit
+    /// Overwrite a file that changed on disk? Then maybe quit.
+    Overwrite { then_quit: bool }
+}
+
+pub struct App {
+    pub file: File
+    pub editor: stafr.Editor
+    /// The text as last loaded or saved.
+    priv saved: str
+    pub question: Question
+    /// A message shown until the next key.
+    pub note: str
+}
+
+pub fn App.new(move file: File, move text: str) -> App {
+    let note = if file.is_new() { "New file" } else { "" }
+    let language = if file.name.ends_with(".blood") { "blood" } else { "" }
+    App { file: move file, editor: stafr.Editor.new(text.clone(), language), saved: move text, question: .None, note }
+}
+
+pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
+
+/// Never returns `.None` for a key, because `tui.run` quits on Ctrl-C if we do.
+pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs } {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .Redraw }
+            a.on_key(tui.KeyEvent { code, mods, kind })
+        },
+        .Paste { span } => {
+            if a.question is .None {
+                a.note = ""
+                let from = span.off.to_u64()
+                a.editor.paste(rx[from..from + span.len.to_u64()])
+            }
+            .Redraw
+        },
+        _ => .None,
+    }
+}
+
+priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
+    if !(a.question is .None) { return a.answer(key) }
+    a.note = ""
+    let ctrl = key.mods == terminal.MOD_CTRL
+    if ctrl && key.code == 's' { return a.save(false, false) }
+    if ctrl && key.code == 'q' {
+        if !a.modified() { return .Quit }
+        a.question = .Quit
+        return .Redraw
+    }
+    if ctrl && key.code == 'c' {
+        a.note = "Ctrl-Q quits"
+        return .Redraw
+    }
+    let _ = a.editor.handle_key(key)
+    .Redraw
+}
+
+priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
+    if key.code == terminal.KEY_ESCAPE {
+        a.question = .None
+        return .Redraw
+    }
+    let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
+    let yes = plain && (key.code == 'y' || key.code == 'Y')
+    let no = plain && (key.code == 'n' || key.code == 'N')
+    if !yes && !no { return .Redraw }
+    let asked = a.question
+    a.question = .None
+    match asked {
+        .Quit => if yes { a.save(false, true) } else { .Quit },
+        .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
+        .None => .Redraw,
+    }
+}
+
+priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action needs { std.sys.Fs } {
+    match a.file.save(a.editor.text(), overwrite) {
+        .Done => {
+            a.saved = a.editor.text().to_owned()
+            a.note = "Saved"
+            if then_quit { .Quit } else { .Redraw }
+        },
+        .ChangedOnDisk => {
+            a.question = .Overwrite { then_quit }
+            .Redraw
+        },
+        .Failed { why } => {
+            a.note = "Not saved: $why"
+            .Redraw
+        },
+    }
+}
+
+pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    v.col(tui.Box.fill()) { v =>
+        stafr.editor<Msg>(mut v, "code", mut a.editor, width, if height > 1 { height - 1 } else { 1 })
+        draw_status(mut v, a)
+    }
+}
+
+priv fn draw_status(mut v: tui.View<Msg>, a: App) {
+    let ask = match a.question {
+        .None => "",
+        .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
+        .Overwrite { .. } => "The file changed on disk. Overwrite it? y: overwrite, n: cancel",
+    }
+    let (line, column) = a.editor.position()
+    let background = v.theme().raised
+    v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 2 }) { v =>
+        if ask != "" {
+            v.text(ask, tui.TextOptions { bold: true, reverse: true, width: .Fill })
+        } else {
+            let mark = if a.modified() { " [modified]" } else { "" }
+            v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill })
+            if a.note != "" { v.text(a.note) }
+            v.text("Ln $line, Col $column")
+        }
+    }
+}

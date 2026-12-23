@@ -1,0 +1,62 @@
+/// Syntax colours for whole lines, from Blood's `syntax` lexer.
+namespace stafr
+
+/// What a piece of code is, for colouring.
+@derive(std.Eq, std.Show, Copy)
+pub enum Kind { Plain, Keyword, Type, String, Number, Comment, Attribute, Function, Constant }
+
+/// Bytes `start..end` of a line and their kind.
+@derive(std.Eq, std.Show, Copy)
+pub struct Mark {
+    pub start: u64
+    pub end: u64
+    pub kind: Kind
+}
+
+/// Lexes on demand and remembers the lexer at the start of each line it has passed, so an edit
+/// only repeats the work below it.
+priv struct Highlighter {
+    first: syntax.Lexer
+    /// `before[row]` is the lexer as it stood before line `row`.
+    before: Vec<syntax.Lexer>
+    spans: Vec<syntax.Span>
+}
+
+priv fn new_highlighter(language: str) -> Highlighter {
+    Highlighter { first: syntax.start(language), before: [], spans: [] }
+}
+
+/// Forgets every line after `row`, which has changed.
+priv fn forget_after(mut h: Highlighter, row: u64) {
+    if h.before.len() > row + 1 { h.before.truncate(row + 1) }
+}
+
+/// Marks for line `row`: in order, touching, and covering the whole line.
+priv fn mark_line(mut h: Highlighter, text: str, starts: Vec<u64>, row: u64, mut out: Vec<Mark>) {
+    if h.before.len() == 0 { h.before.push(h.first) }
+    while h.before.len() <= row {
+        let done = h.before.len() - 1
+        let lexer = h.before[done]
+        syntax.lex_line(mut lexer, text[starts[done]..line_end(text, starts, done)], mut h.spans)
+        h.before.push(lexer)
+    }
+    let lexer = h.before[row]
+    let line: view str = text[starts[row]..line_end(text, starts, row)]
+    syntax.lex_line(mut lexer, line, mut h.spans)
+    out.clear()
+    for s in h.spans { out.push(Mark { start: s.start, end: s.end, kind: kind_of(s.tone, line, s.start) }) }
+}
+
+/// The lexer calls `@derive` a keyword.
+priv fn kind_of(tone: syntax.Tone, line: str, start: u64) -> Kind {
+    match tone {
+        .Keyword => if line.byte(start) == '@' { .Attribute } else { .Keyword },
+        .Type => .Type,
+        .StringLit => .String,
+        .Number => .Number,
+        .Comment => .Comment,
+        .Function => .Function,
+        .Constant => .Constant,
+        _ => .Plain,
+    }
+}

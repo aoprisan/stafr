@@ -39,7 +39,7 @@ Microseconds, with the view at the end of the document. "Redraw" is an unchanged
 
 The slowest 95th percentile in any run was 1.9 ms (A2).
 
-**How far to trust these:** the machine was a shared 4-core cloud VM (Xeon, 2.1 GHz), and medians moved by up to 2x between runs. The growth with file size is clear. Small gaps, such as C against D or A against A2 at 100 lines, are noise. The times cover building, layout, painting and encoding, but not the terminal itself. The spike's highlighter only knows keywords, and B, C and D don't scroll sideways yet. Run `just bench` to repeat them.
+**How far to trust these:** the machine was a shared 4-core cloud VM (Xeon, 2.1 GHz), and medians moved by up to 2x between runs. The growth with file size is clear. Small gaps, such as C against D or A against A2 at 100 lines, are noise. The times cover building, layout, painting and encoding, but not the terminal itself. The spike's highlighter only knows keywords, and B, C and D don't scroll sideways yet. The spike is in the commit "Phase 0: compare ways to draw the editor".
 
 `tui.run` also rebuilds the layout before each key in a batch, so variants that pass the whole document pay that cost more than once during fast typing or key repeat.
 
@@ -69,8 +69,40 @@ If upstream refuses a setter, C is the fallback. The drawing code is the same.
 
 Load errors also stop the check, so type errors stay hidden until they are fixed.
 
-## For Phase 1
+## Phase 1: the editor
 
-- Blood's own `syntax` package has a line-by-line Blood lexer. Try it before writing a highlighter.
-- Raise the undo limit: the default is 64 edits, and each typed character is one edit.
-- `tui.run` quits on Ctrl-C unless the app handles it. This matters for copy in Phase 3.
+### Parts
+
+- `stafr/` is the widget: `Editor` holds the state, `Editor.handle_key` and `Editor.paste` change it, `stafr.editor` draws it. Its package `caps` allow only reading the environment, so it can't open files or start programs.
+- `editor/` is the program. `file.blood` loads and saves, `app.blood` has the keys, questions and status bar, `main.blood` starts it.
+
+### Highlighting
+
+Blood's `syntax` package does the lexing. The widget keeps the lexer state at the start of each line it has passed. An edit throws away the states below it, and drawing lexes only as far as the last visible line. A property test compares this with lexing from scratch after random edits.
+
+### Saving
+
+- "Changed on disk" compares contents, not times, so touching a file gives no false warning and a change within the same clock tick is not missed. It costs one extra read per save. A change made between that read and the rename is not noticed.
+- An existing file is saved with `Fs.write`, which is atomic, flushed to disk and keeps the permissions. A new file is saved with `Fs.write_atomic`, because `Fs.write` would give it mode 0600. That one is atomic but not flushed.
+- An atomic save renames a new file over the old one. That would silently replace a read-only file, so the save first opens the file for writing and stops if that fails. Symbolic links are followed. Other hard links keep the old contents.
+- A file whose lines all end in `\r\n` keeps those endings. Mixed endings are left alone, and each `\r` shows as `�`.
+
+### Undo
+
+The limit is 10,000 edits or 64 MiB. A typed character is one edit ([UPSTREAM.md](UPSTREAM.md), item 5).
+
+### Speed
+
+The whole program at 120 by 40 in a release build, typical of three runs. "Jump" goes from the first line to the last, which lexes the whole file once.
+
+| Lines | Redraw | Type one character | Jump to the end |
+|--:|--:|--:|--:|
+| 100 | 0.12 ms | 0.12 ms | 0.7 ms |
+| 2,000 | 0.12 ms | 0.15 ms | 2.4 ms |
+| 10,000 | 0.12 ms | 0.32 ms | 10 ms |
+
+## For later phases
+
+- Phase 2: `tui.run` takes messages from a channel, and `terminal.WakeChannel` wakes it, so a background check can report back without polling.
+- Phase 3: highlighting comes from a language name for now. It has to become something the caller supplies.
+- `tui.run` quits on Ctrl-C unless the app handles it. Ctrl-C shows a hint for now and is free for copy in Phase 3.

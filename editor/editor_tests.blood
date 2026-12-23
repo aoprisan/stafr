@@ -1,0 +1,269 @@
+/// Headless tests of the program: terminal bytes in, screen and files out.
+namespace editor
+
+struct Rig {
+    term: tui.TestApp<Msg>
+    app: App
+    quit: bool
+}
+
+const CTRL_S: str = "\u{13}"
+const CTRL_Q: str = "\u{11}"
+const CTRL_C: str = "\u{3}"
+const ESC: str = "\u{1b}[27u"
+const BAR: u64 = 7
+
+fn open_rig(name: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = match move open_file(name) {
+        .Ok((file, text)) => Rig { term: tui.TestApp.new<Msg>(70, 8), app: App.new(move file, move text), quit: false },
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: why },
+    }
+    r.draw()
+    let _ = r.term.press(terminal.KEY_TAB, 0)
+    r.draw()
+    r
+}
+
+fn Rig.draw(mut r: Rig) { let _ = r.term.draw { mut v => r.app.draw(mut v) } }
+
+/// Types bytes as a terminal would send them, stopping if the app quits.
+fn Rig.send(mut r: Rig, bytes: str) needs { std.sys.Fs } {
+    for event in r.term.feed_bytes(bytes) {
+        if r.app.on_event(event, r.term.rt.rx.view_of()) is .Quit { r.quit = true; return }
+        r.draw()
+    }
+}
+
+fn Rig.bar(r: Rig) -> str { r.term.row(BAR) }
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(path, text)? }
+
+fn disk(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
+
+fn shows(r: Rig, text: str) -> bool { std.text.contains(r.bar(), text) }
+
+test "opens, edits, saves and quits" {
+    provide { std.sys.MemFs } {
+        put("/a.blood", "fn ț() {}\n")?
+        let r = open_rig("/a.blood")?
+        assert r.term.row(0) == " 1 fn ț() {}"
+        assert r.bar().starts_with(" /a.blood ") && r.bar().ends_with("Ln 1, Col 1")
+        r.send("ș🛒 ")
+        assert r.bar().starts_with(" /a.blood [modified]") && r.bar().ends_with("Ln 1, Col 4")
+        assert disk("/a.blood")? == "fn ț() {}\n"
+        r.send(CTRL_S)
+        assert disk("/a.blood")? == "ș🛒 fn ț() {}\n"
+        assert shows(r, "Saved") && !shows(r, "[modified]")
+        r.send(CTRL_Q)
+        assert r.quit
+    }
+}
+
+test "colours .blood files only" {
+    provide { std.sys.MemFs } {
+        put("/a.blood", "fn a")?
+        put("/a.md", "fn a")?
+        let code = open_rig("/a.blood")?
+        let prose = open_rig("/a.md")?
+        assert terminal.cell_style(code.term.rt.grid, 3, 0).fg == stafr.DARK.keyword.to_term()
+        assert terminal.cell_style(prose.term.rt.grid, 3, 0).fg == terminal.cell_style(prose.term.rt.grid, 6, 0).fg
+    }
+}
+
+test "undoing back to the saved text is not a change" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        let r = open_rig("/a")?
+        r.send("x")
+        assert r.app.modified()
+        r.send("\u{1a}")
+        assert !r.app.modified()
+        r.send(CTRL_Q)
+        assert r.quit
+    }
+}
+
+test "quitting with changes asks first" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        let r = open_rig("/a")?
+        r.send("x")
+        r.send(CTRL_Q)
+        assert !r.quit && shows(r, "Save changes before quitting?")
+        r.send("q")
+        assert !r.quit && r.app.editor.text() == "xone"
+        r.send(ESC)
+        assert !r.quit && !shows(r, "Save changes")
+        r.send(CTRL_Q)
+        r.send("n")
+        assert r.quit && disk("/a")? == "one"
+        r.quit = false
+        r.send(CTRL_Q)
+        r.send("y")
+        assert r.quit && disk("/a")? == "xone"
+    }
+}
+
+test "Ctrl-C neither quits nor edits" {
+    provide { std.sys.MemFs } {
+        let r = open_rig("/new")?
+        r.send(CTRL_C)
+        assert !r.quit && shows(r, "Ctrl-Q quits") && r.app.editor.text() == ""
+    }
+}
+
+test "warns before overwriting a file that changed on disk" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        let r = open_rig("/a")?
+        r.send("x")
+        put("/a", "two")?
+        r.send(CTRL_S)
+        assert shows(r, "changed on disk") && disk("/a")? == "two"
+        r.send("n")
+        assert disk("/a")? == "two" && r.app.modified()
+        r.send(CTRL_S)
+        r.send("y")
+        assert disk("/a")? == "xone" && !r.app.modified()
+    }
+}
+
+test "the warning also comes when saving to quit, and then quits" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        let r = open_rig("/a")?
+        r.send("x")
+        put("/a", "two")?
+        r.send(CTRL_Q)
+        r.send("y")
+        assert !r.quit && shows(r, "changed on disk")
+        r.send("y")
+        assert r.quit && disk("/a")? == "xone"
+    }
+}
+
+test "warns if the file was deleted, or appeared, since opening" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        let a = open_rig("/a")?
+        std.sys.Fs.remove("/a")?
+        a.send(CTRL_S)
+        assert shows(a, "changed on disk") && !std.sys.Fs.exists("/a")?
+        let b = open_rig("/b")?
+        put("/b", "theirs")?
+        b.send("x")
+        b.send(CTRL_S)
+        assert shows(b, "changed on disk") && disk("/b")? == "theirs"
+    }
+}
+
+test "creates a new file" {
+    provide { std.sys.MemFs } {
+        let r = open_rig("/new.blood")?
+        assert shows(r, "New file")
+        r.send("a {\rb\r}\r")
+        r.send(CTRL_S)
+        assert disk("/new.blood")? == "a {\n    b\n}\n"
+    }
+}
+
+test "says why a save failed and keeps the text" {
+    provide { std.sys.MemFs } {
+        let r = open_rig("/new")?
+        r.send("ă")
+        r.app.file.path = "/no/such/dir"
+        r.send(CTRL_S)
+        assert shows(r, "Not saved: No such file or directory") && r.app.modified()
+    }
+}
+
+test "keeps Windows line endings" {
+    provide { std.sys.MemFs } {
+        put("/a", "one\r\ntwo\r\n")?
+        let r = open_rig("/a")?
+        r.send("x\r")
+        r.send(CTRL_S)
+        assert disk("/a")? == "x\r\none\r\ntwo\r\n"
+        // Mixed endings are left exactly as they are.
+        put("/b", "one\r\ntwo\nthree")?
+        let b = open_rig("/b")?
+        b.send(CTRL_S)
+        assert disk("/b")? == "one\r\ntwo\nthree"
+    }
+}
+
+test "a bracketed paste keeps its lines" {
+    provide { std.sys.MemFs } {
+        let r = open_rig("/a")?
+        r.send("\u{1b}[200~fn ă() {\r\tx\r}\u{1b}[201~")
+        assert r.app.editor.text() == "fn ă() {\n    x\n}"
+    }
+}
+
+test "saves through a symbolic link" {
+    provide { std.sys.MemFs } {
+        put("/real", "one")?
+        std.sys.Fs.symlink("/real", "/link")?
+        let r = open_rig("/link")?
+        r.send("x")
+        r.send(CTRL_S)
+        assert disk("/real")? == "xone"
+        assert std.sys.Fs.stat("/link")?.kind is .Symlink
+    }
+}
+
+test "refuses a directory and text that is not UTF-8" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/dir")?
+        assert open_file("/dir") is .Err(_)
+        std.sys.Fs.write_atomic("/bin", b"\xff\x00")?
+        assert open_file("/bin") is .Err(_)
+        assert disk_len("/bin")? == 2
+    }
+}
+
+fn disk_len(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read(path)?.len() }
+
+/// Files that can be read but not opened for writing. Real permissions don't stop root.
+layer ReadOnlyFiles: std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .WriteOnly { fail std.sys.IoError { kind: .Denied, path: path.clone() } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "does not replace a read-only file" {
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        provide { ReadOnlyFiles } {
+            let r = open_rig("/a")?
+            r.send("x")
+            r.send(CTRL_S)
+            assert shows(r, "Not saved: Permission denied") && r.app.modified()
+        }
+        assert disk("/a")? == "one"
+    }
+}
+
+/// Edits and saves a file with mode 0750 in the real directory `dir`.
+fn saves_in_place(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/a"
+    std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o750)?)?
+    let r = open_rig(path)?
+    r.send("x")
+    r.send(CTRL_S)
+    disk(path)? == "x" && std.sys.Fs.stat(path)?.mode & 0o777 == 0o750 && std.sys.Fs.list(dir)?.len() == 1
+}
+
+test "a save on a real disk keeps the file's permissions and leaves no other files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let held = try { saves_in_place(dir.path())? } catch {
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        std.r#test.TempDir.close(move dir)?
+        assert held
+    }
+}

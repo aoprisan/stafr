@@ -1,0 +1,32 @@
+/// Line starts of a text, and lookups in them. Lines end at `\n`.
+namespace stafr
+
+/// Refills `starts` with the first byte of every line. There is always at least one line.
+priv fn index_lines(text: str, mut starts: Vec<u64>) {
+    let bytes: [u8] = text
+    starts.clear()
+    starts.push(0)
+    let at = 0u64
+    while at < bytes.len() {
+        let newline = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        if newline >= bytes.len() { break }
+        at = newline + 1
+        starts.push(at)
+    }
+}
+
+/// Row holding byte `at`.
+priv fn row_of(starts: Vec<u64>, at: u64) -> u64 {
+    let low = 0u64
+    let high = starts.len()
+    while high - low > 1 {
+        let mid = low + (high - low) / 2
+        if starts[mid] <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// End of line `row`, without its newline.
+priv fn line_end(text: str, starts: Vec<u64>, row: u64) -> u64 {
+    if row + 1 < starts.len() { starts[row + 1] - 1 } else { text.len() }
+}

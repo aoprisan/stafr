@@ -1,0 +1,105 @@
+/// Turns lines of text into what the screen shows: tabs become spaces, control characters become
+/// a visible sign, and only the columns in view are kept.
+namespace stafr
+
+pub const TAB_WIDTH: u64 = 4
+
+const HIDDEN: str = "\u{FFFD}"
+
+/// One character as the user sees it: bytes `at..end`, taking `width` cells.
+@derive(Copy)
+priv struct Glyph { end: u64, width: u64, hidden: bool }
+
+/// The glyph at byte `at`, which is drawn at cell `col` of its line.
+priv fn glyph_at(text: str, at: u64, limit: u64, col: u64, method: ui.tokens.WidthMethod) -> Glyph {
+    let first = text.byte(at)
+    if first == '\t' { return Glyph { end: at + 1, width: TAB_WIDTH - col % TAB_WIDTH, hidden: false } }
+    if first >= ' ' && first < 127 && (at + 1 >= limit || text.byte(at + 1) < 128) {
+        return Glyph { end: at + 1, width: 1, hidden: false }
+    }
+    let end = std.text.cluster_bounded(text, at, limit).end
+    if terminal.is_term_hazard(std.text.scalar_at(text, at)) { return Glyph { end, width: 1, hidden: true } }
+    Glyph { end, width: ui.tokens.cluster_width_with(text, at, end, method), hidden: false }
+}
+
+/// Cells taken by `text[from..to]`, where `from` starts a line.
+priv fn cells_between(text: str, from: u64, to: u64, method: ui.tokens.WidthMethod) -> u64 {
+    let at = from
+    let col = 0u64
+    while at < to {
+        let g = glyph_at(text, at, to, col, method)
+        col += g.width
+        at = g.end
+    }
+    col
+}
+
+/// Byte at cell `want` of the line `from..to`, or the line's end if it is shorter.
+priv fn byte_at_cell(text: str, from: u64, to: u64, want: u64, method: ui.tokens.WidthMethod) -> u64 {
+    let at = from
+    let col = 0u64
+    while at < to {
+        let g = glyph_at(text, at, to, col, method)
+        if col + g.width > want { break }
+        col += g.width
+        at = g.end
+    }
+    at
+}
+
+/// Adds the part of line `from..to` in cells `left..left + width` to `shown`, and its colours to
+/// `runs` as byte ranges of `shown`. Returns how many cells it filled.
+priv fn push_line(
+    text: str,
+    from: u64,
+    to: u64,
+    left: u64,
+    width: u64,
+    method: ui.tokens.WidthMethod,
+    marks: Vec<Mark>,
+    mut shown: str,
+    mut runs: Vec<Mark>,
+) -> u64 {
+    let right = left + width
+    let at = from
+    let col = 0u64
+    let filled = 0u64
+    let m = 0u64
+    while at < to && col < right {
+        let g = glyph_at(text, at, to, col, method)
+        while m < marks.len() && from + marks[m].end <= at { m += 1 }
+        let kind = if m < marks.len() { marks[m].kind } else { Kind.Plain }
+        let start = shown.len()
+        let after = col + g.width
+        if col >= left && after <= right && text.byte(at) != '\t' {
+            if g.hidden { shown.push(HIDDEN) } else { shown.push(text[at..g.end]) }
+            filled += g.width
+        } else {
+            // A tab, or a wide character cut by the edge: fill the cells in view with spaces.
+            let a = std.num.max<u64>(col, left)
+            let b = std.num.min<u64>(after, right)
+            if b > a {
+                push_spaces(mut shown, b - a)
+                filled += b - a
+            }
+        }
+        push_run(mut runs, start, shown.len(), kind)
+        col = after
+        at = g.end
+    }
+    filled
+}
+
+priv fn push_run(mut runs: Vec<Mark>, start: u64, end: u64, kind: Kind) {
+    if end == start { return }
+    let n = runs.len()
+    if n > 0 && runs[n - 1].end == start && runs[n - 1].kind == kind {
+        runs[n - 1].end = end
+    } else {
+        runs.push(Mark { start, end, kind })
+    }
+}
+
+priv fn push_spaces(mut out: str, count: u64) {
+    for _i in 0..count { out.push(" ") }
+}
