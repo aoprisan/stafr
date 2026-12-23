@@ -116,8 +116,7 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
 | Ctrl-] | Go to the matching bracket |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
-| Ctrl-Z, Ctrl-Y | Undo, redo |
-| Tab | Insert 4 spaces |
+| Ctrl-Z, Ctrl-Y | Undo and redo, a word at a time |
 | Home, End | Start or end of the line |
 | Ctrl-Home, Ctrl-End | Start or end of the file |
 | Page Up, Page Down | Move by a screen |
