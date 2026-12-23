@@ -96,6 +96,28 @@ pub fn Editor.select<H: Highlighter>(mut e: Editor<H>, from: u64, to: u64) {
 
 pub fn Editor.select_all<H: Highlighter>(mut e: Editor<H>) { e.select(0, e.text.len()) }
 
+/// Changes the whole text to `text` as one undo step, such as a newer version of the file. The caret
+/// stays at the same text, or if that is gone, at the same line and column.
+pub fn Editor.set_text<H: Highlighter>(mut e: Editor<H>, text: str) {
+    if text == e.text { return }
+    let caret = e.caret()
+    let (line, column) = e.position()
+    let c = change_between(e.text, text)
+    // Whole lines, because `tui` widens an edit that starts or ends inside a character.
+    let from = e.starts[row_of(e.starts, c.at)]
+    let last = row_of(e.starts, c.at + c.deleted)
+    let to = if last + 1 < e.starts.len() { e.starts[last + 1] } else { e.text.len() }
+    let _ = e.input.replace_range(from, to, text[from..text.len() - (e.text.len() - to)])
+    sync(mut e)
+    if caret <= c.at {
+        e.goto(caret)
+    } else if caret >= c.at + c.deleted {
+        e.goto(caret - c.deleted + c.inserted)
+    } else {
+        e.goto_line(line, column)
+    }
+}
+
 /// Puts `text` in place of the selection, or at the caret, as one undo step.
 pub fn Editor.insert<H: Highlighter>(mut e: Editor<H>, text: str) {
     if e.selection() is .Some(s) {

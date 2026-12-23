@@ -205,7 +205,7 @@ const PIECES: [str; 18] = ["a", "ab ", "aș", "ș", "ț ă", "🛒", "👨‍�
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(22) {
+    match t.pick(23) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -232,6 +232,7 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
         16 => { let _ = e.goto_bracket() },
         17 => { let _ = e.move_lines(t.pick(2) == 0) },
         18 => e.duplicate_lines(),
+        21 => e.set_text(["", "fn ăț() {\n", "ș🛒\r\n\u{301}\na"][t.pick(3)]),
         19 | 20 => { let _ = e.complete() },
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
@@ -919,5 +920,39 @@ test "completing only adds the end of a word that is in the text" {
             good = good && found
         }
         good
+    }
+}
+
+test "a new version of the text keeps the caret at its place, in one undo step" {
+    let old = "unu\ndoi 🛒\ntrei\n"
+    let e = Editor.new(old.clone(), Sample {})
+    e.goto_line(3, 3)
+    e.set_text("zero ț\nunu\ndoi 🎉\ntrei\n")
+    assert e.text() == "zero ț\nunu\ndoi 🎉\ntrei\n" && e.position() == (4, 3)
+    let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+    assert e.text() == old
+    // Before the change, and inside it.
+    e.goto_line(1, 2)
+    e.set_text("unu\ntrei\n")
+    assert e.position() == (1, 2)
+    e.set_text(old)
+    e.goto_line(2, 2)
+    e.set_text("unu\nxy\ntrei\n")
+    assert e.position() == (2, 2)
+}
+
+test "any text can become any other" {
+    verify.property(name: "set text", seed: 12, trials: 400) { mut t =>
+        let pieces = ["a", "ș", "🛒", "🎉", "\n", "\r\n", "\r", "\u{301}", "\u{200d}", "👨‍👩‍👧"]
+        let old = ""
+        let new = ""
+        for _i in 0..t.pick(10) { let p = pieces[t.pick(pieces.len())]; old.push(p); if t.pick(3) > 0 { new.push(p) } }
+        for _i in 0..t.pick(4) { new.push(pieces[t.pick(pieces.len())]) }
+        let e = Editor.new(old.clone(), Sample {})
+        e.goto(t.uint_span(0, old.len()))
+        e.set_text(new)
+        let good = e.text() == new && e.text().is_char_boundary(e.caret())
+        let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+        good && e.text() == old
     }
 }

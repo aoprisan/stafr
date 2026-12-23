@@ -93,6 +93,7 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         a.question = .Quit
         return .Redraw
     }
+    if ctrl && key.code == 'l' { a.reload(); return .Redraw }
     let next = terminal.KEY_F1 + 7
     if (ctrl && key.code == 'n') || (key.code == next && key.mods == 0) {
         if !a.editor.next_problem() { a.note = "No errors to go to" }
@@ -229,9 +230,11 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
     let yes = plain && (key.code == 'y' || key.code == 'Y')
     let no = plain && (key.code == 'n' || key.code == 'N')
-    if !yes && !no { return .Redraw }
+    let load = plain && (key.code == 'r' || key.code == 'R') && a.question is .Overwrite { .. }
+    if !yes && !no && !load { return .Redraw }
     let asked = a.question
     a.question = .None
+    if load { a.reload(); return .Redraw }
     match asked {
         .Quit => if yes { a.save(false, true) } else { .Quit },
         .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
@@ -259,7 +262,22 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
     }
 }
 
-/// Asks for a check of the file just saved.
+/// Loads the file again. Undo brings back the text from before.
+priv fn App.reload(mut a: App) needs { std.sys.Fs } {
+    match move open_file(a.file.name) {
+        .Ok((file, text)) => {
+            if file.is_new() { a.note = "There is no file on disk"; return }
+            a.note = if a.editor.text() == text { "Same as on disk" } else { "Loaded from disk. Ctrl-Z undoes it" }
+            a.editor.set_text(text)
+            a.file = move file
+            a.saved = move text
+            a.want_check()
+        },
+        .Err(why) => { a.note = "Not loaded: $why" },
+    }
+}
+
+/// Asks for a check of the file on disk.
 priv fn App.want_check(mut a: App) needs { std.sys.Fs } {
     if !a.file.path.ends_with(".blood") { return }
     a.last_check += 1
@@ -334,7 +352,7 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
     let ask = match a.question {
         .None => "",
         .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
-        .Overwrite { .. } => "The file changed on disk. Overwrite it? y: overwrite, n: cancel",
+        .Overwrite { .. } => "The file changed on disk. y: overwrite, r: load it, n: cancel",
     }
     let (line, column) = a.editor.position()
     let background = v.theme().raised

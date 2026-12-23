@@ -76,7 +76,7 @@ What you can call on an `Editor`:
 
 | For | Functions |
 |---|---|
-| Text | `text`, `insert`, `paste`, `line_count` |
+| Text | `text`, `set_text`, `insert`, `paste`, `line_count` |
 | Caret | `caret`, `position`, `goto`, `goto_line` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
 | Words | `complete` |
@@ -104,7 +104,8 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 
 | Key | Does |
 |---|---|
-| Ctrl-S | Save, then run `blood check` in the background. Asks first if the file changed on disk. |
+| Ctrl-S | Save, then run `blood check` in the background. If the file changed on disk, asks whether to overwrite it or load it. |
+| Ctrl-L | Load the file from disk again. Undo brings your text back. |
 | Ctrl-Q | Quit. Asks first if there are unsaved changes. |
 | F8 or Ctrl-N | Next error |
 | Shift-F8 or Ctrl-P | Previous error |
