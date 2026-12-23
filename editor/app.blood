@@ -9,6 +9,8 @@ pub enum Question {
     Quit
     /// Overwrite a file that changed on disk? Then maybe quit.
     Overwrite { then_quit: bool }
+    /// Open another file with unsaved changes in this one?
+    Leave
 }
 
 /// What is being typed in the status bar.
@@ -20,6 +22,8 @@ pub enum Prompt {
     Find { from: u64, replace: bool }
     /// A line, or `line:column`, to go to.
     Line
+    /// The path of a file to open.
+    Open
 }
 
 pub struct App {
@@ -43,13 +47,19 @@ pub struct App {
     pub request: Option<Request> = .None
     /// The newest check. Results of older ones are ignored.
     priv last_check: u64 = 0
+    /// The folder that the newest check ran in.
+    priv check_root: str = ""
+    /// The first error in another file, with its full path.
+    priv elsewhere: Option<Place> = .None
+    /// Where to go once the question about unsaved changes is answered.
+    priv target: Option<Place> = .None
     /// How the newest check stands, for the status bar.
     pub check_state: str = ""
 }
 
 pub fn App.new(move file: File, move text: str) -> App {
     let note = if file.is_new() { "New file" } else { "" }
-    let language = if file.name.ends_with(".blood") { "blood" } else { "" }
+    let language = file.language()
     App { file: move file, editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
 }
 
@@ -96,11 +106,11 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if ctrl && key.code == 'l' { a.reload(); return .Redraw }
     let next = terminal.KEY_F1 + 7
     if (ctrl && key.code == 'n') || (key.code == next && key.mods == 0) {
-        if !a.editor.next_problem() { a.note = "No errors to go to" }
+        if !a.editor.next_problem() && !go_elsewhere(mut a) { a.note = "No errors to go to" }
         return .Redraw
     }
     if (ctrl && key.code == 'p') || (key.code == next && key.mods == terminal.MOD_SHIFT) {
-        if !a.editor.previous_problem() { a.note = "No errors to go to" }
+        if !a.editor.previous_problem() && !go_elsewhere(mut a) { a.note = "No errors to go to" }
         return .Redraw
     }
     if ctrl && (key.code == 'c' || key.code == 'x') {
@@ -142,6 +152,11 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         if !a.editor.goto_bracket() { a.note = "No matching bracket" }
         return .Redraw
     }
+    if ctrl && key.code == 'o' {
+        a.prompt = .Open
+        a.entry = tui.TextInputState.single_line()
+        return .Redraw
+    }
     if ctrl && key.code == 'g' {
         a.prompt = .Line
         a.entry = tui.TextInputState.single_line()
@@ -171,10 +186,17 @@ priv fn App.find(mut a: App) {
     if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
 }
 
-priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) {
+priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
     if key.code == terminal.KEY_ESCAPE { a.close_prompt(); return }
     let finding = a.prompt is .Find { .. }
     let enter = key.code == terminal.KEY_ENTER
+    if a.prompt is .Open && key.code == terminal.KEY_TAB { finish_path(mut a); return }
+    if a.prompt is .Open && enter {
+        let path = a.entry.text().clone()
+        a.close_prompt()
+        if path != "" { go_to(mut a, Place { path: move path }) }
+        return
+    }
     let ctrl = key.mods == terminal.MOD_CTRL
     if a.prompt is .Find { from, replace } && ctrl && key.code == 'r' {
         if replace {
@@ -225,6 +247,7 @@ priv fn parse_place(text: str) -> Option<(u64, u64)> {
 priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     if key.code == terminal.KEY_ESCAPE {
         a.question = .None
+        a.target = .None
         return .Redraw
     }
     let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
@@ -234,10 +257,17 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if !yes && !no && !load { return .Redraw }
     let asked = a.question
     a.question = .None
+    // Only a yes, or a no to saving, still leads to another file.
+    if load || (no && asked is .Overwrite { .. }) { a.target = .None }
     if load { a.reload(); return .Redraw }
     match asked {
         .Quit => if yes { a.save(false, true) } else { .Quit },
         .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
+        .Leave => {
+            if yes { return a.save(false, false) }
+            if a.target.take() is .Some(to) { open_place(mut a, to) }
+            .Redraw
+        },
         .None => .Redraw,
     }
 }
@@ -248,7 +278,8 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
             a.saved = a.editor.text().to_owned()
             a.note = "Saved"
             if then_quit { return .Quit }
-            a.want_check()
+            if a.target.take() is .Some(to) { open_place(mut a, to); return .Redraw }
+            want_check(mut a)
             .Redraw
         },
         .ChangedOnDisk => {
@@ -256,6 +287,7 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
             .Redraw
         },
         .Failed { why } => {
+            a.target = .None
             a.note = "Not saved: $why"
             .Redraw
         },
@@ -271,17 +303,21 @@ priv fn App.reload(mut a: App) needs { std.sys.Fs } {
             a.editor.set_text(text)
             a.file = move file
             a.saved = move text
-            a.want_check()
+            want_check(mut a)
         },
         .Err(why) => { a.note = "Not loaded: $why" },
     }
 }
 
 /// Asks for a check of the file on disk.
-priv fn App.want_check(mut a: App) needs { std.sys.Fs } {
-    if !a.file.path.ends_with(".blood") { return }
+priv fn want_check(mut a: App) needs { std.sys.Fs } {
+    // Also when there is nothing to check, so a result for another file comes too late.
     a.last_check += 1
+    a.check_state = ""
+    a.elsewhere = .None
+    if !a.file.path.ends_with(".blood") { return }
     a.request = request_for(a.file.path, a.last_check)
+    if a.request is .Some(r) { a.check_root = r.root.clone() }
     a.check_state = if a.request is .Some(_) { "Checking" } else { "Not checked: no Blood project" }
 }
 
@@ -291,10 +327,11 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
         .CheckDone { id, outcome } => {
             if id != a.last_check { return .None }
             match move outcome {
-                .Checked { here, elsewhere } => {
+                .Checked { here, elsewhere, first } => {
                     // The check read the saved text. The editor may have moved on.
                     a.editor.set_problems(a.saved, here)
                     a.check_state = summary(here.len(), elsewhere)
+                    a.elsewhere = if first is .Some(p) { .Some(Place { path: std.path.join(a.check_root, p.path), line: p.line, column: p.column }) } else { .None }
                 },
                 .Failed { why } => { a.check_state = "Check failed: $why" },
             }
@@ -352,6 +389,7 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
     let ask = match a.question {
         .None => "",
         .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
+        .Leave => "Save changes before opening another file? y: save, n: discard, Esc: cancel",
         .Overwrite { .. } => "The file changed on disk. y: overwrite, r: load it, n: cancel",
     }
     let (line, column) = a.editor.position()
@@ -371,7 +409,9 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
 
 priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let finding = a.prompt is .Find { .. }
-    let hint = if !finding {
+    let hint = if a.prompt is .Open {
+        "Tab: finish the name, Enter: open, Esc: close"
+    } else if !finding {
         "Enter: go, Esc: close"
     } else if a.entry.is_empty() {
         "Esc: close"
@@ -384,7 +424,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
     let replacing = a.prompt is .Find { replace: true, .. }
     v.row(row) { v =>
-        v.text(if replacing { "Find:   " } else if finding { "Find:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else { "Go to line:" }, tui.TextOptions { bold: true })
         tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
         v.text(if a.note != "" { a.note } else { hint })
     }

@@ -203,6 +203,12 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 - Only the end of the word is inserted, so `tui` never widens the edit into the character before it.
 - At 10,000 lines the first press takes about 9 ms, and each one after it 0.4 ms or less.
 
+## Opening another file
+
+- One file is open at a time. Opening another one asks about unsaved changes, and starts a new undo history.
+- F8 goes to the first error in another file only when this file has none. Then that file is checked, so fixing, saving and pressing F8 goes through all of them.
+- Every open or save gets a new check number, also for files that aren't checked. So a late result never lands in the wrong file.
+
 ## Loading the file again
 
 - When the file changed on disk, the question at saving also offers to load it. Ctrl-L does the same at any time.
