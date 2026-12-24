@@ -16,6 +16,8 @@ Go to line, find, next error and mouse clicks all need this. **Suggested fix:** 
 
 ## 2. Moving up or down forgets the column
 
+Reported as [anomalyco/blood#3827](https://github.com/anomalyco/blood/issues/3827).
+
 ```blood
 let input = tui.TextInputState.multiline().with_text("abcd\n\nabcd")
 let _ = input.handle_key(tui.KeyEvent { code: terminal.KEY_UP })   // from column 4 to the empty line
@@ -44,6 +46,8 @@ With the default limit of 64 edits, undo reaches back only 64 characters. The li
 `View.canvas` needs an `after_paint` callback, which only `render_with_canvas` and `paint_with_canvas` take. An app that draws on a canvas has to write its own event loop.
 
 ## 7. Pasting drops carriage returns, which joins the lines
+
+Reported as [anomalyco/blood#3826](https://github.com/anomalyco/blood/issues/3826).
 
 ```blood
 let input = tui.TextInputState.multiline()
