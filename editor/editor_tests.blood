@@ -669,8 +669,8 @@ test "opens another file" {
         r.send("x$CTRL_S")
         assert disk("/b.blood")? == "xfn ț() {}" && disk("/a")? == "unu"
         // A path that can't be opened changes nothing, and a new one makes a new file.
-        std.sys.Fs.create_dir("/dir")?
-        r.send("$CTRL_O/dir\r")
+        std.sys.Fs.write("/raw", [0xff])?
+        r.send("$CTRL_O/raw\r")
         assert shows(r, "Not opened") && r.app.file.name == "/b.blood"
         r.send("$CTRL_O/b.blood\r")
         assert shows(r, "Already in")
@@ -757,5 +757,170 @@ test "goes on to an error in another file, and checks that one" {
         assert r.app.editor.problem_count() == 0
         r.send(F8)
         assert shows(r, "No errors to go to")
+    }
+}
+
+const CTRL_T: str = "\u{14}"
+const DOWN: str = "\u{1b}[B"
+
+/// A project with a hidden file and one that Git ignores.
+fn put_project() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["/p", "/p/.git", "/p/src", "/p/out", "/p/gol"] { std.sys.Fs.create_dir(folder)? }
+    put("/p/.gitignore", "out/\n")?
+    put("/p/out/main.o", "")?
+    put("/p/workspace.blood", "")?
+    put("/p/src/main.blood", "fn main() {}")?
+    put("/p/src/țară 🛒.md", "ț")?
+}
+
+fn folder_rig(path: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = match move open_folder(path) {
+        .Ok(app) => Rig { term: tui.TestApp.new<Msg>(70, 8), app: move app, quit: false },
+        .Err(why) => fail std.sys.IoError { kind: .Invalid, path: why },
+    }
+    r.draw()
+    r
+}
+
+test "opens a folder and a file in it" {
+    provide { std.sys.MemFs } {
+        put_project()?
+        let r = folder_rig("/p/")?
+        assert r.app.picker.files == ["src/main.blood", "src/țară 🛒.md", "workspace.blood"]
+        assert r.term.row(0) == " src/main.blood" && r.term.row(1) == " src/țară 🛒.md"
+        assert r.bar().starts_with(" File:") && shows(r, "1 of 3") && shows(r, "Ctrl-O: other path")
+        // There is nothing to save, close or type into.
+        r.send("$CTRL_S$ESC")
+        assert !r.quit && r.app.prompt is .Files && !r.app.modified()
+        r.send("ȚAR")
+        assert shows(r, "No matches")
+        r.send("\u{15}țar")
+        assert r.term.row(0) == " src/țară 🛒.md" && shows(r, "1 of 1")
+        r.send("\r")
+        assert r.app.file.path == "/p/src/țară 🛒.md" && r.app.editor.text() == "ț" && r.app.prompt is .None
+        // The keys go to the text now.
+        r.send("a$CTRL_S")
+        assert disk("/p/src/țară 🛒.md")? == "aț"
+        r.send("$CTRL_T$DOWN$DOWN$DOWN$DOWN")
+        assert shows(r, "3 of 3")
+        r.send("\r")
+        assert r.app.file.path == "/p/workspace.blood" && r.app.request is .Some(_)
+    }
+}
+
+test "quits without having opened a file" {
+    provide { std.sys.MemFs } {
+        put_project()?
+        let r = folder_rig("/p")?
+        r.send(CTRL_Q)
+        assert r.quit
+    }
+}
+
+test "stays in the file list until a file opens" {
+    provide { std.sys.MemFs } {
+        put_project()?
+        std.sys.Fs.write("/p/raw", [0xff])?
+        let r = folder_rig("/p")?
+        r.send("raw\r")
+        assert shows(r, "not a UTF-8") && r.app.prompt is .Files && r.app.entry.text() == "raw"
+        r.send(CTRL_O)
+        assert r.bar().starts_with(" Open:")
+        r.send("/x$ESC")
+        assert r.app.prompt is .Files && r.app.entry.is_empty() && shows(r, "1 of 4")
+        r.send("$CTRL_O/p/gol\r")
+        assert shows(r, "No files here") && r.app.project == .Some("/p/gol")
+        r.send("\r")
+        assert r.app.prompt is .Files
+        r.send("$CTRL_O/p/nou.md\r")
+        assert r.app.file.path == "/p/nou.md" && r.app.prompt is .None && shows(r, "New file")
+        // A folder that isn't there can't be opened.
+        assert open_folder("/lost").is_err()
+    }
+}
+
+test "Ctrl-T finds files in the project around the file" {
+    provide { std.sys.MemFs } {
+        put_project()?
+        put("/other", "")?
+        let r = open_rig("/p/src/main.blood")?
+        r.app.editor.goto(3)
+        r.send("x$CTRL_T")
+        assert shows(r, "1 of 3") && r.app.project is .None
+        // The file that is open keeps its changes and caret.
+        r.send("main\r")
+        assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}" && r.app.editor.caret() == 4
+        r.send("$CTRL_T$ESC")
+        assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}"
+        // Another one asks about them first.
+        r.send("${CTRL_T}work\r")
+        assert shows(r, "Save changes before opening") && r.app.file.path == "/p/src/main.blood"
+        r.send("y")
+        assert r.app.file.path == "/p/workspace.blood" && disk("/p/src/main.blood")? == "fn xmain() {}"
+        // A folder opened by hand stays the project.
+        r.send("$CTRL_O/p/src\r")
+        assert shows(r, "1 of 2") && r.app.file.path == "/p/workspace.blood"
+        r.send("$ESC$CTRL_O/other\r")
+        r.send(CTRL_T)
+        assert shows(r, "1 of 2")
+    }
+}
+
+test "finds the project around a file" {
+    provide { std.sys.MemFs } {
+        for folder in ["/g", "/g/.git", "/g/a", "/g/a/pkg", "/g/a/pkg/b", "/x"] { std.sys.Fs.create_dir(folder)? }
+        put("/g/a/pkg/package.blood", "")?
+        assert project_of("/g/a/pkg/b/c") == "/g/a/pkg"
+        assert project_of("/g/a/c") == "/g"
+        assert project_of("/x/c") == "/x"
+        assert project_of("/c") == "/"
+    }
+}
+
+test "the file list scrolls, and pastes go into its prompt" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/p")?
+        for i in 10..40 { put("/p/f$i", "")? }
+        let r = folder_rig("/p")?
+        r.send("\u{1b}[6~")
+        assert shows(r, "8 of 30") && r.term.row(6) == " f17"
+        r.send("\u{1b}[F")
+        for _ in 0..5 { r.send("\u{1b}[6~") }
+        assert shows(r, "30 of 30") && r.term.row(6) == " f39" && r.term.row(0) == " f33"
+        r.send("\u{1b}[A")
+        assert r.term.row(6) == " f39" && shows(r, "29 of 30")
+        r.send("\u{1b}[200~f2\u{1b}[201~")
+        assert shows(r, "1 of ") && r.term.row(0) == " f20"
+    }
+}
+
+/// Lists the real directory `dir`, with links in it, and opens a folder through one of them.
+fn follows_links(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("$dir/d")?
+    put("$dir/d/a", "")?
+    std.sys.Fs.symlink("d", "$dir/folder")?
+    std.sys.Fs.symlink("d/a", "$dir/link")?
+    std.sys.Fs.symlink("lost", "$dir/broken")?
+    let r = folder_rig("$dir/folder")?
+    list_files(dir).files == ["d/a", "link"] && r.app.picker.files == ["a"] && is_folder("$dir/folder") && !is_folder("$dir/broken")
+}
+
+test "lists links to files, and opens a link to a folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let held = try { follows_links(dir.path())? } catch { std.sys.IoError { .. } => false }
+        std.r#test.TempDir.close(move dir)?
+        assert held
+    }
+}
+
+test "a long path keeps its end in the status bar" {
+    provide { std.sys.MemFs } {
+        let folder = "/un dosar cu un nume foarte lung/și încă unul în el 🛒"
+        std.sys.Fs.make_dir_all(folder)?
+        put("$folder/țintă.md", "")?
+        let r = folder_rig(folder)?
+        r.send("\rx")
+        assert shows(r, "/țintă.md [modified]") && !shows(r, "un dosar")
     }
 }

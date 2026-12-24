@@ -20,6 +20,11 @@ pub enum Saved {
     Failed { why: str }
 }
 
+/// Stands for a file while none is open.
+pub fn no_file() -> File { File { name: "", path: "", disk: .None, crlf: false } }
+
+pub fn File.is_none(f: File) -> bool { f.path == "" }
+
 /// Reads the file, or starts a new one if there is none. Returns it with its text, or says why not.
 pub fn open_file(name: str) -> std.Result<(File, str), str> needs { std.sys.Fs } {
     try {

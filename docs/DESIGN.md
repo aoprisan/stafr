@@ -209,6 +209,24 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 - F8 goes to the first error in another file only when this file has none. Then that file is checked, so fixing, saving and pressing F8 goes through all of them.
 - Every open or save gets a new check number, also for files that aren't checked. So a late result never lands in the wrong file.
 
+## Opening a folder
+
+- A project is only a folder to pick files from. One file is still open at a time, and errors still come from the workspace or package around that file.
+- `stafr FOLDER`, or `stafr` alone for the current folder, starts without a file. Until one opens, the list stays, so there is never text without a place to save it.
+- A folder that was opened by hand stays the project. Otherwise each Ctrl-T looks for the project around the current file.
+- Blood's `walk` package lists the files and follows `.gitignore`. Blood's `fuzzy` package ranks them. Without a query they are in alphabetical order.
+- Each Ctrl-T lists the folder again, so new files show up. This runs on the drawing thread. It stops at 20,000 files or 100,000 entries.
+- Links to files are listed. Links to folders aren't followed, but one can be opened as the project.
+- The status bar cuts long paths at the start, because the end has the file's name.
+
+Release build, typical of three runs, with the disk cache warm. The first listing of `/usr` took 93 ms.
+
+| Folder | Files | List | Match five letters |
+|---|--:|--:|--:|
+| stafr | 41 | 0.2 ms | 0.01 ms |
+| Blood's repository | 6,843 | 11 ms | 0.2 ms |
+| `/usr` | the first 20,000 | 27 ms | 0.8 ms |
+
 ## Loading the file again
 
 - When the file changed on disk, the question at saving also offers to load it. Ctrl-L does the same at any time.

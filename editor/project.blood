@@ -1,0 +1,177 @@
+/// Opening a folder and finding a file in it.
+namespace editor
+
+/// Where listing a folder stops, so that opening a huge one doesn't hang.
+const MOST_FILES: u64 = 20_000
+const MOST_ENTRIES: u64 = 100_000
+
+/// The files of a folder and which of them match what is typed.
+pub struct Picker {
+    /// The folder, as short as it can be from the current one. Empty for the current one.
+    pub folder: str = ""
+    /// Paths from `folder`, sorted.
+    pub files: Vec<str> = []
+    /// Whether `files` holds only a part of them.
+    pub cut_short: bool = false
+    /// Indices of the matching files, best first.
+    pub shown: Vec<u64> = []
+    /// The chosen one, as an index into `shown`, and the first one on screen.
+    pub chosen: u64 = 0
+    priv top: u64 = 0
+    /// Rows on screen when last drawn.
+    priv rows: u64 = 1
+}
+
+/// Whether there is a folder at `path`, or a link to one.
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { kind_at(path) is .Some(.Dir) }
+
+/// What is at `path`, following links.
+priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// The program without a file, asking for one from `folder`. Fails if the folder can't be read.
+pub fn open_folder(folder: str) -> std.Result<App, str> needs { std.sys.Fs } {
+    let a = App.new(no_file(), "")
+    a.note = ""
+    if open_project(mut a, folder) { .Ok(move a) } else { .Err(a.note) }
+}
+
+/// Makes `folder` the project and asks for a file from it. Returns false, with a note why, if it
+/// can't be read.
+priv fn open_project(mut a: App, folder: str) -> bool needs { std.sys.Fs } {
+    // The full path, so that it stays right whatever is opened later.
+    let full = std.sys.Fs.resolve(folder) ?? folder
+    if !pick_file(mut a, full) { return false }
+    a.project = .Some(move full)
+    true
+}
+
+/// Asks for a file from the opened folder, or else from the project that this file is in.
+priv fn pick_from_project(mut a: App) needs { std.sys.Fs } {
+    let folder = a.project.clone() ?? project_of(a.file.path)
+    let _ = pick_file(mut a, folder)
+}
+
+/// Lists `folder` and opens the prompt for a file from it.
+priv fn pick_file(mut a: App, folder: str) -> bool needs { std.sys.Fs } {
+    // The walk skips folders that it can't read, so ask about this one first.
+    try { let _ = std.sys.Fs.list(folder)? } catch {
+        std.sys.IoError { kind, .. } => { a.note = "$folder: ${kind.message()}"; return false },
+    }
+    a.picker = list_files(folder)
+    a.prompt = .Files
+    a.entry = tui.TextInputState.single_line()
+    a.picker.filter("")
+    true
+}
+
+/// The Blood workspace or package around a file, or else the Git repository, or else its folder.
+pub fn project_of(path: str) -> str needs { std.sys.Fs } {
+    folder_with(path, ["workspace.blood", "package.blood", ".git"]) ?? (std.path.parent(path) ?? "/")
+}
+
+/// The files below `folder`, without hidden ones and those that Git ignores.
+pub fn list_files(folder: str) -> Picker needs { std.sys.Fs } {
+    let p = Picker { folder: from_here(folder) }
+    let walk = walk.Walk.new(walk.Options.new([folder.clone()]))
+    let seen = 0u64
+    while walk.next() is .Some(entry) {
+        seen += 1
+        if p.files.len() == MOST_FILES || seen > MOST_ENTRIES { p.cut_short = true; break }
+        // The walk doesn't follow links, but one may lead to a file.
+        let wanted = entry.kind is .File || (entry.kind is .Symlink && kind_at(entry.path) is .Some(.File))
+        if wanted { p.files.push(entry.rel.clone()) }
+    }
+    p.files.sort()
+    p
+}
+
+/// A full path as seen from the current folder, if it is below that. The current folder is "".
+priv fn from_here(path: str) -> str needs { std.sys.Fs } {
+    let here = std.sys.Fs.resolve(".") ?? ""
+    if path == here { return "" }
+    let base = if here.ends_with("/") { here.clone() } else { "$here/" }
+    if here != "" && path.starts_with(base) { path[base.len()..path.len()].clone() } else { path.clone() }
+}
+
+/// Keeps the files that match, best first. Without a query, all of them in order.
+pub fn Picker.filter(mut p: Picker, query: str) {
+    p.chosen = 0
+    p.top = 0
+    p.shown.clear()
+    if std.text.trim(query) == "" {
+        for i in 0..p.files.len() { p.shown.push(i) }
+        return
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    for hit in matcher.rank_lines(query, p.files, 0, .Fuzzy) { p.shown.push(hit.index) }
+}
+
+/// Moves the choice, stopping at both ends.
+priv fn Picker.step(mut p: Picker, by: u64, down: bool) {
+    if p.shown.len() == 0 { return }
+    p.chosen = if down { std.num.min<u64>(p.chosen + by, p.shown.len() - 1) } else if p.chosen > by { p.chosen - by } else { 0 }
+}
+
+/// Handles a key in the file list. Returns false for a key that belongs to the text being typed.
+priv fn on_picker_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let page = a.picker.rows
+    if key.code == terminal.KEY_ENTER {
+        let p: view Picker = a.picker
+        let .Some(at) = p.shown.get_cloned(p.chosen) else { return true }
+        let path = std.path.join(p.folder, p.files[at])
+        // Picking the open file keeps its caret where it is.
+        let full = std.sys.Fs.resolve(path) ?? path
+        if full == a.file.path { a.close_prompt() } else { a.prompt = .None; go_to(mut a, Place { path: move path }) }
+        // The file couldn't be opened, and there is still no other.
+        if a.file.is_none() { a.prompt = .Files }
+        return true
+    }
+    if key.code == terminal.KEY_ESCAPE {
+        if a.file.is_none() { a.note = "Ctrl-Q quits" } else { a.close_prompt() }
+        return true
+    }
+    if key.mods == terminal.MOD_CTRL && key.code == 'o' { a.ask_path(); return true }
+    if key.mods == terminal.MOD_CTRL && key.code == 't' { pick_from_project(mut a); return true }
+    if key.code == terminal.KEY_DOWN { a.picker.step(1, true); return true }
+    if key.code == terminal.KEY_UP { a.picker.step(1, false); return true }
+    if key.code == terminal.KEY_PAGE_DOWN { a.picker.step(page, true); return true }
+    if key.code == terminal.KEY_PAGE_UP { a.picker.step(page, false); return true }
+    false
+}
+
+/// Goes from a closed prompt back to the whole list while no file is open, because there is nothing
+/// else to show.
+priv fn keep_picking(mut a: App) {
+    if !a.file.is_none() || !(a.prompt is .None) { return }
+    a.prompt = .Files
+    a.entry = tui.TextInputState.single_line()
+    a.picker.filter("")
+}
+
+/// Draws the rows of the list that fit, with the chosen one among them.
+priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64) {
+    let palette = stafr.palette_for<Msg>(v)
+    p.rows = std.num.max<u64>(rows, 1)
+    if p.chosen < p.top { p.top = p.chosen }
+    if p.chosen >= p.top + p.rows { p.top = p.chosen + 1 - p.rows }
+    v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()), clip: true }) { v =>
+        for i in p.top..std.num.min<u64>(p.top + rows, p.shown.len()) {
+            let background = if i == p.chosen { palette.selection } else { tui.Color.default() }
+            v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1) }) { v =>
+                // A name on disk can hold any character. The end of a long path says the most.
+                v.text_untrusted(p.files[p.shown[i]], tui.TextOptions { width: .Fill, cut: .Left })
+            }
+        }
+    }
+}
+
+/// What the prompt for a file says about the list. `first` is while no file is open yet.
+pub fn Picker.hint(p: Picker, first: bool) -> str {
+    if p.files.len() == 0 { return "No files here, Ctrl-O: other path" }
+    if p.shown.len() == 0 { return "No matches" }
+    let more = if p.cut_short { "+" } else { "" }
+    let keys = if first { "Enter: open, Ctrl-O: other path" } else { "Up/Down: move, Enter: open" }
+    "${p.chosen + 1} of ${p.shown.len()}$more, $keys"
+}
