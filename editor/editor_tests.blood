@@ -390,25 +390,32 @@ test "counts errors in this file and others" {
     assert summary(0, 1) == "1 error in other files" && summary(2, 3) == "5 errors, 3 in other files"
 }
 
-/// Runs the real checker loop with a shell script as the compiler. The script hangs in `/`.
-const SCRIPT: [str; 3] = ["sh", "-c", "case $$PWD in /) sleep 60;; *) echo '{\"ok\":true,\"diagnostics\":[]}'; exit 1;; esac"]
+/// Runs the real checker loop with a shell script as the compiler. In `/`, the script writes to the
+/// named pipe that comes after it, and hangs.
+const SCRIPT: [str; 3] = ["sh", "-c", "case $$PWD in /) echo > $$0; sleep 60;; *) echo '{\"ok\":true,\"diagnostics\":[]}'; exit 1;; esac"]
 
 fn ask(id: u64, root: str) -> Request { Request { id, root: root.clone(), path: "a.blood" } }
 
 test "a newer request replaces a running check, and closing stops one" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        let pipe = "${dir.path()}/started"
+        let make = std.sys.command("mkfifo")
+        std.sys.arg(mut make, pipe)
+        let made = try { let _ = std.sys.run_bytes(make, 1024)?; true } catch { std.sys.IoError { .. } => false }
+        let script = [SCRIPT[0], SCRIPT[1], SCRIPT[2], pipe.clone()]
         let requests = std.sync.Channel.unbounded<Request>()
         let results = std.sync.Channel.unbounded<Msg>()
         let begun = std.perf.now_ns()
         let first = scope {
-            let checker = fork { serve_checks(requests, SCRIPT) { move msg => let _ = results.send(move msg) } }
+            let checker = fork { serve_checks(requests, script) { move msg => let _ = results.send(move msg) } }
             let _ = requests.try_send(ask(1, "/"))
-            // Give the first one time to start.
-            std.sys.Clock.sleep(std.time.millis(200))
+            // Returns once the check has started and written to the pipe.
+            let _ = std.sys.Fs.read(pipe) ?? []
             let _ = requests.try_send(ask(2, "/usr"))
             let first = results.recv_timeout(20_000_000_000)
             let _ = requests.try_send(ask(3, "/"))
-            std.sys.Clock.sleep(std.time.millis(200))
+            let _ = std.sys.Fs.read(pipe) ?? []
             std.sync.Channel.close(requests)
             std.tasks.Task.join_ok(move checker)
             move first
@@ -416,7 +423,8 @@ test "a newer request replaces a running check, and closing stops one" {
         let took = std.perf.now_ns() - begun
         let left = std.sync.Channel.into_vec(move results).len()
         let _ = std.sync.Channel.into_vec(move requests)
-        assert first is .Ok(.CheckDone { id: 2, outcome: .Checked { elsewhere: 0, .. } })
+        std.r#test.TempDir.close(move dir)?
+        assert made && first is .Ok(.CheckDone { id: 2, outcome: .Checked { elsewhere: 0, .. } })
         assert left == 0 && took < 20_000_000_000
     }
 }

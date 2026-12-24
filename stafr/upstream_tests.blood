@@ -1,4 +1,4 @@
-/// Pins the tui 0.0.20 behaviour described in docs/UPSTREAM.md. If one of these fails after a
+/// Pins the tui 0.0.22 behaviour described in docs/UPSTREAM.md. If one of these fails after a
 /// toolchain update, the item may be fixed, and the code that allows for it can go.
 namespace stafr
 

@@ -101,7 +101,8 @@ priv fn read_outcome(json: [u8], path: str) -> Outcome {
         let here: Vec<stafr.Problem> = []
         let elsewhere = 0u64
         let first: Option<Place> = .None
-        if root.opt_field("diagnostics")? is .Some(list) {
+        if root.opt_field("diagnostics")? is .Some(found) {
+            let list = found
             while list.next_elem()? is .Some(item) {
                 let found = read_diagnostic(item.as_str()?)
                 if found is .Some((file, problem)) && file == path {

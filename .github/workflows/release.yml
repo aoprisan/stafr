@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      BLOOD: 0.0.20
+      BLOOD: 0.0.22
       PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v5

@@ -25,7 +25,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Build it yourself
 
-You need Blood 0.0.20, Clang 16 or newer, and [just](https://just.systems).
+You need Blood 0.0.22, Clang 16 or newer, and [just](https://just.systems).
 
 ```sh
 just setup     # download the packages, once
@@ -110,7 +110,7 @@ What you can call on an `Editor`:
 - **Colours for a language:** implement `Highlighter`, as the example does. `line` gets one line and returns the state for the next one. [editor/colours.blood](editor/colours.blood) wraps Blood's own `syntax` package this way. For no colours, pass `stafr.Plain {}`.
 - **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` as the last argument of `stafr.editor`.
 
-To add it to your project, for Blood 0.0.20, put this in `package.blood` and run `blood pkg lock`:
+To add it to your project, for Blood 0.0.22, put this in `package.blood` and run `blood pkg lock`:
 
 ```
     deps: [

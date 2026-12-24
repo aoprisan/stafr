@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Needs Blood 0.0.22 to build, and to use the widget.
+
 ## 0.2.0
 
 Projects, still for Blood 0.0.20.

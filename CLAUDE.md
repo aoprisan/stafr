@@ -5,7 +5,7 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 ## Before writing Blood
 
 - Blood is pre-alpha. Don't write it from memory: read `.claude/skills/blood/SKILL.md`, then use `blood guide <topic>` and `blood show NAME`.
-- The toolchain is pinned to 0.0.20 in `workspace.blood`. To read the `tui` source, clone github.com/anomalyco/blood at tag v0.0.20 outside this repo.
+- The toolchain is pinned to 0.0.22 in `workspace.blood`. To read the `tui` source, clone github.com/anomalyco/blood at tag v0.0.22 outside this repo.
 
 ## Layout
 
@@ -25,5 +25,5 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 - Use `std.Tape` property tests for undo and highlight ranges. Allow for the undo history limit.
 - Include Romanian letters and emoji in test data.
 - Reduce Blood or tui bugs to a minimal example in `docs/UPSTREAM.md`. Don't hide them with a workaround.
-- Use only the public API of `tui`. Blood 0.0.20 lets other packages read `priv` fields, so the compiler won't catch this.
+- Use only the public API of `tui`.
 - Out of scope: LSP, tabs, split panes, plugins, mouse selection, Windows.
