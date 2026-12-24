@@ -2,7 +2,7 @@
 
 A small terminal code editor for [Blood](https://github.com/anomalyco/blood), written in Blood. Its main purpose is a reusable code editor widget for Blood's `tui` package.
 
-**Status:** early, version 0.1. It works, but the widget's API may still change.
+**Status:** early, version 0.2. It works, but the widget's API may still change.
 
 ## Install
 
@@ -10,12 +10,12 @@ A small terminal code editor for [Blood](https://github.com/anomalyco/blood), wr
 
 ```sh
 platform=linux-x86_64
-curl -fsSL "https://github.com/aoprisan/stafr/releases/download/v0.1.0/stafr-0.1.0-$platform.tar.gz" | tar -xz
+curl -fsSL "https://github.com/aoprisan/stafr/releases/download/v0.2.0/stafr-0.2.0-$platform.tar.gz" | tar -xz
 mkdir -p ~/.local/bin
-cp "stafr-0.1.0-$platform/stafr" ~/.local/bin/
+cp "stafr-0.2.0-$platform/stafr" ~/.local/bin/
 ```
 
-Then run `stafr FILE`. It needs nothing else, except `blood` for the errors after saving.
+Then run `stafr` in a project, or `stafr FILE`. It needs nothing else, except `blood` for the errors after saving.
 
 If your shell can't find `stafr`, add this line to its startup file (`~/.zshrc` on macOS, `~/.bashrc` on most Linux systems) and open a new terminal:
 
@@ -114,7 +114,7 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 
 ```
     deps: [
-        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", tag: "v0.1.0", path: "stafr" }, caps: [.Env], allow_ffi: true },
+        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", tag: "v0.2.0", path: "stafr" }, caps: [.Env], allow_ffi: true },
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
     ]
