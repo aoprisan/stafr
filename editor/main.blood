@@ -1,13 +1,20 @@
 /// `stafr FILE` edits one file in the terminal.
 namespace editor
 
+/// Also in each package.blood and CHANGELOG.md. `just version` compares them.
+const VERSION: str = "0.1.0"
+
+const USAGE: str = "usage: stafr FILE\n       stafr --version"
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() != 1 {
-            std.sys.Stdio.eprintln("usage: stafr FILE")
+            std.sys.Stdio.eprintln(USAGE)
             return 2
         }
+        if args[0] == "--version" { return say("stafr $VERSION") }
+        if args[0] == "--help" || args[0] == "-h" { return say(USAGE) }
         if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
             std.sys.Stdio.eprintln("stafr: needs a terminal")
             return 2
@@ -20,6 +27,10 @@ pub fn main() -> u8 {
             },
         }
     }
+}
+
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$text\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
 }
 
 priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {

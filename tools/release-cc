@@ -1,0 +1,7 @@
+#!/bin/sh
+# Clang for release builds on Linux, used as `BLOOD_CC`. Without the linker flag, the program needs
+# glibc 2.36 instead of 2.34, because newer linkers compress relocations.
+for arg in "$@"; do
+    case "$arg" in -c | -E | -S | --version | -print* | -dump*) exec clang "$@" ;; esac
+done
+exec clang "$@" -Wl,-z,nopack-relative-relocs

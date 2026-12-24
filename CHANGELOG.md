@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.1.0
+
+The first release, for Blood 0.0.20.
+
+**The editor**
+- Opens, edits and saves files. Saves are atomic, and it asks before overwriting a file that changed on disk.
+- Colours Blood code, and shows errors from `blood check` after each save. F8 goes through them, also in other files.
+- Find and replace, go to line, matching brackets, and finishing words from the file.
+- Indents, comments, moves and duplicates lines. Undo works a word at a time.
+
+**The widget**
+- The `stafr` package is a code editor for `tui` programs, with highlighting supplied by the caller. The API may still change.
+
+**Known limits**
+- The Linux programs need glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12.
+- The macOS program needs macOS 15 and an Apple chip, and isn't signed. macOS may refuse to open one that was downloaded with a browser. One downloaded with `curl` opens.
+- The colours for light terminals haven't been tried in a real one.

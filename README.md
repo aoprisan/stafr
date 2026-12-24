@@ -4,6 +4,21 @@ A small terminal code editor for [Blood](https://github.com/anomalyco/blood), wr
 
 **Status:** early, version 0.1. It works, but the widget's API may still change.
 
+## Install
+
+[Releases](https://github.com/aoprisan/stafr/releases) have the program for Linux (Intel and ARM, glibc 2.34 or newer) and macOS 15 or newer (Apple chips). Set `platform` to `linux-x86_64`, `linux-arm64` or `macos-arm64`:
+
+```sh
+platform=linux-x86_64
+curl -fsSL "https://github.com/aoprisan/stafr/releases/download/v0.1.0/stafr-0.1.0-$platform.tar.gz" | tar -xz
+mkdir -p ~/.local/bin
+cp "stafr-0.1.0-$platform/stafr" ~/.local/bin/
+```
+
+Then run `stafr FILE`. It needs nothing else, except `blood` for the errors after saving.
+
+## Build it yourself
+
 You need Blood 0.0.20, Clang 16 or newer, and [just](https://just.systems).
 
 ```sh
@@ -93,7 +108,7 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 
 ```
     deps: [
-        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", branch: "main", path: "stafr" }, caps: [.Env], allow_ffi: true },
+        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", tag: "v0.1.0", path: "stafr" }, caps: [.Env], allow_ffi: true },
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
     ]
@@ -142,3 +157,7 @@ After a save, lines with errors get a red `!` in the gutter, and the word or str
 - `example/`: the example above
 - [docs/DESIGN.md](docs/DESIGN.md): decisions and measurements
 - [docs/UPSTREAM.md](docs/UPSTREAM.md): problems found in Blood and `tui`
+
+## License
+
+[MIT](LICENSE). The program contains parts of Blood, whose notices are in [licenses/blood](licenses/blood).

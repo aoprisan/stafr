@@ -1,0 +1,77 @@
+# A tag `vX.Y.Z` builds the program for each platform and makes a draft release. It goes public only
+# when someone publishes the draft. A pull request that touches the build only makes the archives.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "tools/**", justfile, workspace.blood, package.lock]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: macos-15, platform: macos-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      BLOOD: 0.0.20
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install just
+        run: pipx install rust-just==1.60.0
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+      - run: just setup
+      - run: just gate
+      - run: just package "$PLATFORM"
+      - name: Try the packed program
+        run: |
+          mkdir try && tar -xzf dist/*.tar.gz -C try
+          try/*/stafr --version
+      - name: Try it on the oldest supported Linux
+        if: runner.os == 'Linux'
+        run: |
+          for image in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$(echo "$PWD"/try/*):/try:ro" "$image" /try/stafr --version
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Make a draft release
+        run: |
+          version=${TAG#v}
+          for platform in linux-x86_64 linux-arm64 macos-arm64; do
+            test -f "dist/stafr-$version-$platform.tar.gz" || { echo "$TAG is not the version that was built"; exit 1; }
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          awk -v want="## $version" '/^## /{on=($0==want); next} on' CHANGELOG.md > notes.md
+          gh release create "$TAG" dist/* --draft --verify-tag --title "stafr $version" --notes-file notes.md
