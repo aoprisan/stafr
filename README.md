@@ -17,6 +17,12 @@ cp "stafr-0.1.0-$platform/stafr" ~/.local/bin/
 
 Then run `stafr FILE`. It needs nothing else, except `blood` for the errors after saving.
 
+If your shell can't find `stafr`, add this line to its startup file (`~/.zshrc` on macOS, `~/.bashrc` on most Linux systems) and open a new terminal:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
 ## Build it yourself
 
 You need Blood 0.0.20, Clang 16 or newer, and [just](https://just.systems).
