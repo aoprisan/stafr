@@ -1,6 +1,6 @@
 # Problems found in Blood and tui
 
-All of these were found in 0.0.20. None has been reported upstream yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 2, 3, 5 and 7, so a fixed version shows up as a failing test.
+All of these were found in 0.0.20 and are still there in 0.0.22. None has been reported upstream yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 2, 3, 5 and 7, so a fixed version shows up as a failing test.
 
 ## 1. `TextInputState` has no way to place the caret
 
@@ -31,7 +31,7 @@ assert input.caret() == 6 // the start of the last line, not its end (10)
 
 ## 4. The scroll offset has no getter
 
-`scroll_x` and `scroll_y` are private, so a line number gutter declared before the input can't ask where the input is scrolled to. Reading the fields from another package compiles today, but only because `priv` doesn't yet block reads. **Suggested fix:** `TextInputState.scroll() -> (u32, u32)`.
+`scroll_x` and `scroll_y` are private, so a line number gutter declared before the input can't ask where the input is scrolled to. **Suggested fix:** `TextInputState.scroll() -> (u32, u32)`.
 
 ## 5. Every typed character is its own undo step
 
