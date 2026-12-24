@@ -788,7 +788,7 @@ test "opens a folder and a file in it" {
         let r = folder_rig("/p/")?
         assert r.app.picker.files == ["src/main.blood", "src/țară 🛒.md", "workspace.blood"]
         assert r.term.row(0) == " src/main.blood" && r.term.row(1) == " src/țară 🛒.md"
-        assert r.bar().starts_with(" File:") && shows(r, "1 of 3")
+        assert r.bar().starts_with(" File:") && shows(r, "1 of 3") && shows(r, "Ctrl-O: other path")
         // There is nothing to save, close or type into.
         r.send("$CTRL_S$ESC")
         assert !r.quit && r.app.prompt is .Files && !r.app.modified()

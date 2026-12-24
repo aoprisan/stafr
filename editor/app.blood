@@ -442,7 +442,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let hint = if a.prompt is .Open {
         "Tab: finish the name, Enter: open, Esc: close"
     } else if a.prompt is .Files {
-        a.picker.hint()
+        a.picker.hint(a.file.is_none())
     } else if !finding {
         "Enter: go, Esc: close"
     } else if a.entry.is_empty() {

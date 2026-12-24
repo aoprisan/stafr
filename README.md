@@ -155,7 +155,7 @@ Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not e
 
 ## Projects
 
-`stafr FOLDER` lists the files in a folder. Type parts of a name, such as `edapp` for `editor/app.blood`, and press Enter to open the first match. Ctrl-T brings the list back.
+`stafr FOLDER` lists the files in a folder, and `stafr` alone those in the current one. Type parts of a name, such as `edapp` for `editor/app.blood`, and press Enter to open the first match. Ctrl-O opens any other path. Ctrl-T brings the list back.
 
 If you started with a file instead, Ctrl-T lists the Blood workspace or package around it, or else its Git repository, or else its folder.
 

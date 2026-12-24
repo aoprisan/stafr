@@ -167,10 +167,11 @@ priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64) {
     }
 }
 
-/// What the prompt for a file says about the list.
-pub fn Picker.hint(p: Picker) -> str {
-    if p.files.len() == 0 { return "No files here" }
+/// What the prompt for a file says about the list. `first` is while no file is open yet.
+pub fn Picker.hint(p: Picker, first: bool) -> str {
+    if p.files.len() == 0 { return "No files here, Ctrl-O: other path" }
     if p.shown.len() == 0 { return "No matches" }
     let more = if p.cut_short { "+" } else { "" }
-    "${p.chosen + 1} of ${p.shown.len()}$more, Up/Down: move, Enter: open"
+    let keys = if first { "Enter: open, Ctrl-O: other path" } else { "Up/Down: move, Enter: open" }
+    "${p.chosen + 1} of ${p.shown.len()}$more, $keys"
 }

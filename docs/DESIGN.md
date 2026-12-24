@@ -212,7 +212,7 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 ## Opening a folder
 
 - A project is only a folder to pick files from. One file is still open at a time, and errors still come from the workspace or package around that file.
-- `stafr FOLDER` starts without a file. Until one opens, the list stays, so there is never text without a place to save it.
+- `stafr FOLDER`, or `stafr` alone for the current folder, starts without a file. Until one opens, the list stays, so there is never text without a place to save it.
 - A folder that was opened by hand stays the project. Otherwise each Ctrl-T looks for the project around the current file.
 - Blood's `walk` package lists the files and follows `.gitignore`. Blood's `fuzzy` package ranks them. Without a query they are in alphabetical order.
 - Each Ctrl-T lists the folder again, so new files show up. This runs on the drawing thread. It stops at 20,000 files or 100,000 entries.
