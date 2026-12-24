@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Puts packages into the draft release of a tag, and makes the draft if there is none:
+#     tools/draft-release vX.Y.Z PACKAGE...
+# The draft's notes say so while a platform is missing. Never publishes, or changes what is published.
+set -euo pipefail
+tag=$1
+shift
+version=${tag#v}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/all"
+
+for file in "$@"; do
+    case "$(basename "$file")" in
+        "stafr-$version-linux-x86_64.tar.gz" | "stafr-$version-linux-arm64.tar.gz" | "stafr-$version-macos-arm64.tar.gz") ;;
+        *) echo "$file is not a package of $tag"; exit 1 ;;
+    esac
+    test -f "$file" || { echo "$file: no such file"; exit 1; }
+done
+
+draft=$(gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.tagName == \"$tag\") | .isDraft")
+case "$draft" in
+    "") awk -v want="## $version" '/^## /{on=($0==want); next} on' CHANGELOG.md > "$work/body.md" ;;
+    true)
+        gh release download "$tag" --pattern '*.tar.gz' --dir "$work/all"
+        gh release view "$tag" --json body --jq .body > "$work/body.md"
+        ;;
+    false) echo "$tag is already published"; exit 1 ;;
+    *) echo "$tag has more than one release; delete the extra drafts first"; exit 1 ;;
+esac
+
+cp "$@" "$work/all/"
+(cd "$work/all" && shasum -a 256 -- *.tar.gz > SHA256SUMS)
+
+missing=
+for platform in linux-x86_64 linux-arm64 macos-arm64; do
+    test -f "$work/all/stafr-$version-$platform.tar.gz" || missing="$missing $platform"
+done
+{
+    if [ -n "$missing" ]; then echo "**Not ready to publish. Missing:$missing**"; fi
+    sed '/^\*\*Not ready to publish\./d' "$work/body.md"
+} > "$work/notes.md"
+
+if [ -z "$draft" ]; then
+    gh release create "$tag" "$work"/all/* --draft --verify-tag --title "stafr $version" --notes-file "$work/notes.md"
+else
+    gh release upload "$tag" "$@" "$work/all/SHA256SUMS" --clobber
+    gh release edit "$tag" --notes-file "$work/notes.md"
+fi
+if [ -n "$missing" ]; then echo "The draft of $tag still misses:$missing"; else echo "The draft of $tag is complete"; fi

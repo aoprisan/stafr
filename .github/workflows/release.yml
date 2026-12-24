@@ -1,5 +1,6 @@
 # A tag `vX.Y.Z` builds the program for each platform and makes a draft release. It goes public only
-# when someone publishes the draft. A pull request that touches the build only makes the archives.
+# when someone publishes the draft. If GitHub has no Mac free, the draft is made without the macOS
+# package, and `just add-macos` adds it from a Mac. A pull request that touches the build only makes the archives.
 name: release
 on:
   push:
@@ -52,13 +53,15 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.event_name == 'push'
+    if: always() && github.event_name == 'push'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v5
@@ -69,9 +72,14 @@ jobs:
       - name: Make a draft release
         run: |
           version=${TAG#v}
-          for platform in linux-x86_64 linux-arm64 macos-arm64; do
-            test -f "dist/stafr-$version-$platform.tar.gz" || { echo "$TAG is not the version that was built"; exit 1; }
+          for platform in linux-x86_64 linux-arm64; do
+            test -f "dist/stafr-$version-$platform.tar.gz" || { echo "::error::No $platform package of $TAG"; exit 1; }
           done
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
-          awk -v want="## $version" '/^## /{on=($0==want); next} on' CHANGELOG.md > notes.md
-          gh release create "$TAG" dist/* --draft --verify-tag --title "stafr $version" --notes-file notes.md
+          if ! test -f "dist/stafr-$version-macos-arm64.tar.gz"; then
+            # A job that never got a machine has no steps. One that failed has some, and blocks the release.
+            steps=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name | contains("macos-arm64")) | .steps | length] | add')
+            test "$steps" = 0 || { echo "::error::The macOS build failed"; exit 1; }
+            echo "::warning::GitHub had no Mac for this build. On a Mac, check out $TAG and run: just add-macos"
+          fi
+          tools/draft-release "$TAG" dist/*.tar.gz

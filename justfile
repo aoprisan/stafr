@@ -45,13 +45,28 @@ package PLATFORM:
     #!/usr/bin/env bash
     set -euo pipefail
     export BLOOD_CPU=generic
-    if [ "$(uname -s)" = Linux ]; then export BLOOD_CC="$PWD/tools/release-cc"; fi
+    case "$(uname -s)" in
+        Linux) export BLOOD_CC="$PWD/tools/release-cc" ;;
+        # The oldest macOS it runs on, and no hidden `._` files in the archive.
+        Darwin) export MACOSX_DEPLOYMENT_TARGET=15.0 COPYFILE_DISABLE=1 ;;
+    esac
     mkdir -p bin
     blood build editor.main -o bin/stafr --release
     name=stafr-$(bin/stafr --version | sed 's/^stafr //')-{{PLATFORM}}
     mkdir -p "dist/$name"
     cp -R bin/stafr LICENSE README.md CHANGELOG.md licenses "dist/$name/"
     tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+# Adds the macOS package to a draft release that CI made without it. Run it on a Mac, at the tag.
+add-macos:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with an Apple chip"; exit 1; }
+    [ -z "$(git status --porcelain)" ] || { echo "There are uncommitted changes"; exit 1; }
+    tag=$(git describe --tags --exact-match)
+    just gate
+    just package macos-arm64
+    tools/draft-release "$tag" "dist/stafr-${tag#v}-macos-arm64.tar.gz"
 
 run FILE: build
     ./bin/stafr {{quote(FILE)}}
