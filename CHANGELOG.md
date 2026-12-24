@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Projects, still for Blood 0.0.20.
 
 - Opens folders: `stafr FOLDER`, or Ctrl-O with a folder. Ctrl-T finds a file in the project by parts of its name.
 - Starts without a path too, with the files in the current folder.
 - The status bar cuts long paths at the start, so the file's name stays visible.
+
+The widget hasn't changed since 0.1.0. The known limits of 0.1.0 still apply.
 
 ## 0.1.0
 

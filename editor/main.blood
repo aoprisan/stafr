@@ -3,7 +3,7 @@
 namespace editor
 
 /// Also in each package.blood and CHANGELOG.md. `just version` compares them.
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
 const USAGE: str = "usage: stafr [FILE or FOLDER]\n       stafr --version"
 
