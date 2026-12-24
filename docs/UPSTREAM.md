@@ -59,6 +59,8 @@ xterm and tmux send the line breaks of a bracketed paste as `\r`, so a pasted bl
 
 ## 8. A `str` result keeps borrowing a slice argument
 
+Already reported as [anomalyco/blood#3109](https://github.com/anomalyco/blood/issues/3109), a return of [anomalyco/blood#363](https://github.com/anomalyco/blood/issues/363).
+
 `blood check` rejects this with `view_escapes`, although the result is owned:
 
 ```blood
