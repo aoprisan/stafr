@@ -16,6 +16,8 @@ Go to line, find, next error and mouse clicks all need this. **Suggested fix:** 
 
 ## 2. Moving up or down forgets the column
 
+Reported as [anomalyco/blood#3827](https://github.com/anomalyco/blood/issues/3827).
+
 ```blood
 let input = tui.TextInputState.multiline().with_text("abcd\n\nabcd")
 let _ = input.handle_key(tui.KeyEvent { code: terminal.KEY_UP })   // from column 4 to the empty line
@@ -27,7 +29,7 @@ assert input.caret() == 6 // the start of the last line, not its end (10)
 
 ## 3. Tabs take no space in an input
 
-`"a\tb"` is drawn as `ab`, so tab-indented text looks unindented and the tab can't be seen.
+`"a\tb"` is drawn as `ab`, also by `View.text`, so tab-indented text looks unindented and the tab can't be seen.
 
 ## 4. The scroll offset has no getter
 
@@ -45,6 +47,8 @@ With the default limit of 64 edits, undo reaches back only 64 characters. The li
 
 ## 7. Pasting drops carriage returns, which joins the lines
 
+Reported as [anomalyco/blood#3826](https://github.com/anomalyco/blood/issues/3826).
+
 ```blood
 let input = tui.TextInputState.multiline()
 let _ = input.paste("one\rtwo")
@@ -53,16 +57,16 @@ assert input.text() == "onetwo"
 
 xterm and tmux send the line breaks of a bracketed paste as `\r`, so a pasted block arrives as one line. `paste` also turns each tab into one space, which breaks indentation. stafr converts both before calling `paste`. **Suggested fix:** turn `\r\n` and `\r` into `\n` in a multi-line input.
 
-## 8. `from {}` on a trait function is ignored for a `str` argument that is a slice
+## 8. A `str` result keeps borrowing a slice argument
 
-A trait function that says its result borrows nothing is still treated as borrowing its argument:
+`blood check` rejects this with `view_escapes`, although the result is owned:
 
 ```blood
-pub trait Name { fn name(h: Self, text: str) -> str from {} }
+fn name(text: str) -> str from {} { text.clone() }
 
-pub fn size<H: Name>(h: H, text: str) -> u64 { h.name(text[0..1]).len() }
+pub fn size(text: str) -> u64 { name(text[0..1]).len() }
 ```
 
-`blood check` rejects the call with `view_escapes: borrowed view`, and its hint says to add the `from {}` that is already there. It accepts `h.name(text)`. It also accepts the slice if the parameter is `text: view str`.
+It happens with any function that returns a `str`, such as `std.text.replace`, and with trait functions. `from {}` changes nothing. The call is accepted with `name(text)`, with `name(text[0..1].clone())`, and if the parameter is `text: view str`.
 
 **In `stafr`:** `Highlighter.line` takes a `view str`, which is what it gets anyway.
