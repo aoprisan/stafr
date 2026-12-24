@@ -1,10 +1,10 @@
-/// `stafr FILE` edits one file in the terminal.
+/// `stafr FILE` edits a file in the terminal. `stafr FOLDER` asks for one from that folder first.
 namespace editor
 
 /// Also in each package.blood and CHANGELOG.md. `just version` compares them.
 const VERSION: str = "0.1.0"
 
-const USAGE: str = "usage: stafr FILE\n       stafr --version"
+const USAGE: str = "usage: stafr FILE\n       stafr FOLDER\n       stafr --version"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.PoolTasks } {
@@ -19,13 +19,22 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("stafr: needs a terminal")
             return 2
         }
-        match move open_file(args[0]) {
-            .Ok((file, text)) => edit(App.new(move file, move text)),
+        match move start(args[0]) {
+            .Ok(app) => edit(move app),
             .Err(why) => {
                 std.sys.Stdio.eprintln("stafr: $why")
                 1
             },
         }
+    }
+}
+
+/// The program with the file or folder at `path` open.
+priv fn start(path: str) -> std.Result<App, str> needs { std.sys.Fs } {
+    if is_folder(path) { return open_folder(path) }
+    match move open_file(path) {
+        .Ok((file, text)) => .Ok(App.new(move file, move text)),
+        .Err(why) => .Err(move why),
     }
 }
 

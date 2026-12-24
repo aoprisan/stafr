@@ -12,6 +12,7 @@ Lock {
       name: "fuzzy"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.20"
       commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
       hash: "blake3:0e652ce2526adced24b88087b6831823d4015baf51434f2e9cfcf02a86b0e6fe"
       path: "pkg/fuzzy"
@@ -76,6 +77,17 @@ Lock {
       hash: "blake3:c6472a8da5972d383222b7f12f8e59fcc897e4b55b2471972a4a8dd93931d2c7"
       path: "pkg/verify"
       test_only: true
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "walk"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.20"
+      commit: "aca318dd3399d2e5fd63f1c4ac201eb34419c615"
+      hash: "blake3:93dabafa80fafaf00dbc83bd6d2d36e446a9a8f9e37697cdaa3f169ce7d051b0"
+      path: "pkg/walk"
+      caps: [.Env, .Fs]
       allow_ffi: true
     }
   ]

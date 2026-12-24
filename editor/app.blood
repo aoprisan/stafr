@@ -22,12 +22,17 @@ pub enum Prompt {
     Find { from: u64, replace: bool }
     /// A line, or `line:column`, to go to.
     Line
-    /// The path of a file to open.
+    /// The path of a file or folder to open.
     Open
+    /// A part of the name of a file in the project.
+    Files
 }
 
 pub struct App {
     pub file: File
+    /// The full path of the folder that was opened, if any.
+    pub project: Option<str> = .None
+    pub picker: Picker = Picker {}
     pub editor: stafr.Editor<Colours>
     /// The text as last loaded or saved.
     priv saved: str
@@ -94,7 +99,8 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     }
     if !(a.prompt is .None) {
         // Saving and quitting work as usual.
-        if !(ctrl && (key.code == 's' || key.code == 'q')) { a.on_prompt_key(key); return .Redraw }
+        let leaves = ctrl && (key.code == 'q' || (key.code == 's' && !a.file.is_none()))
+        if !leaves { a.on_prompt_key(key); return .Redraw }
         a.close_prompt()
     }
     if ctrl && key.code == 's' { return a.save(false, false) }
@@ -153,10 +159,10 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         return .Redraw
     }
     if ctrl && key.code == 'o' {
-        a.prompt = .Open
-        a.entry = tui.TextInputState.single_line()
+        a.ask_path()
         return .Redraw
     }
+    if ctrl && key.code == 't' { pick_from_project(mut a); return .Redraw }
     if ctrl && key.code == 'g' {
         a.prompt = .Line
         a.entry = tui.TextInputState.single_line()
@@ -175,26 +181,41 @@ priv fn App.paste(mut a: App, bytes: [u8]) {
     a.find()
 }
 
-priv fn App.close_prompt(mut a: App) {
+/// Asks for a path to open.
+pub fn App.ask_path(mut a: App) {
+    a.prompt = .Open
+    a.entry = tui.TextInputState.single_line()
+}
+
+pub fn App.close_prompt(mut a: App) {
     a.prompt = .None
     a.in_with = false
     a.editor.search("")
 }
 
-/// Looks for what is in the prompt, if it is a search.
+/// Looks for what is in the prompt, if it is a search or a file name.
 priv fn App.find(mut a: App) {
+    if a.prompt is .Files { let query = a.entry.text().clone(); a.picker.filter(query) }
     if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
 }
 
 priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
-    if key.code == terminal.KEY_ESCAPE { a.close_prompt(); return }
+    if a.prompt is .Files && on_picker_key(mut a, key) { return }
+    if key.code == terminal.KEY_ESCAPE {
+        a.close_prompt()
+        keep_picking(mut a)
+        return
+    }
     let finding = a.prompt is .Find { .. }
     let enter = key.code == terminal.KEY_ENTER
     if a.prompt is .Open && key.code == terminal.KEY_TAB { finish_path(mut a); return }
     if a.prompt is .Open && enter {
         let path = a.entry.text().clone()
         a.close_prompt()
-        if path != "" { go_to(mut a, Place { path: move path }) }
+        if path != "" {
+            if is_folder(path) { let _ = open_project(mut a, path) } else { go_to(mut a, Place { path: move path }) }
+        }
+        keep_picking(mut a)
         return
     }
     let ctrl = key.mods == terminal.MOD_CTRL
@@ -350,6 +371,9 @@ priv fn summary(here: u64, elsewhere: u64) -> str {
 /// Rows for error messages. They stay while there are errors, so the text doesn't jump.
 const MESSAGE_ROWS: u64 = 2
 
+/// Rows for the list of files, if they fit.
+const FILE_ROWS: u64 = 12
+
 pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
@@ -365,8 +389,10 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         draw_status(mut v, a)
     }
     // An overlay takes the focus from the text and gives it back.
-    if a.question is .None && !(a.prompt is .None) {
-        let tall = if a.prompt is .Find { replace: true, .. } && height > 1 { 2u16 } else { 1 }
+    if a.question is .None && !(a.prompt is .None) && height > 0 {
+        // A list of files covers part of the text, or all of it while there is none.
+        let files = if !(a.prompt is .Files) { 0 } else if a.file.is_none() { height - 1 } else { std.num.min<u64>(FILE_ROWS, height - 1) }
+        let tall = if a.prompt is .Find { replace: true, .. } && height > 1 { 2u16 } else { files.to_u16() + 1 }
         v.overlay("status", tui.Overlay {
             background: v.theme().raised,
             width: tui.Sizing.fixed(v.width()),
@@ -374,7 +400,10 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
             anchor: .Absolute,
             offset_y: height.to_i16() - tall.to_i16(),
             backdrop: false,
-        }) { v => draw_prompt(mut v, mut a) }
+        }) { v =>
+            if files > 0 { draw_files(mut v, mut a.picker, files) }
+            draw_prompt(mut v, mut a)
+        }
     }
 }
 
@@ -399,7 +428,8 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
             v.text(ask, tui.TextOptions { bold: true, reverse: true, width: .Fill })
         } else {
             let mark = if a.modified() { " [modified]" } else { "" }
-            v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill })
+            // The end of a long path says the most.
+            v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill, cut: .Left })
             if a.note != "" { v.text(a.note) }
             if a.check_state != "" { v.text(a.check_state) }
             v.text("Ln $line, Col $column")
@@ -411,6 +441,8 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let finding = a.prompt is .Find { .. }
     let hint = if a.prompt is .Open {
         "Tab: finish the name, Enter: open, Esc: close"
+    } else if a.prompt is .Files {
+        a.picker.hint()
     } else if !finding {
         "Enter: go, Esc: close"
     } else if a.entry.is_empty() {
@@ -424,7 +456,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
     let replacing = a.prompt is .Find { replace: true, .. }
     v.row(row) { v =>
-        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else { "Go to line:" }, tui.TextOptions { bold: true })
         tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
         v.text(if a.note != "" { a.note } else { hint })
     }

@@ -128,7 +128,8 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Ctrl-S | Save, then run `blood check` in the background. If the file changed on disk, asks whether to overwrite it or load it. |
 | Ctrl-L | Load the file from disk again. Undo brings your text back. |
 | Ctrl-Q | Quit. Asks first if there are unsaved changes. |
-| Ctrl-O | Open another file. Tab finishes the name. |
+| Ctrl-O | Open another file, or a folder. Tab finishes the name. |
+| Ctrl-T | Find a file in the project by typing parts of its name |
 | F8 or Ctrl-N | Next error. If this file has none, goes to the first one in another file. |
 | Shift-F8 or Ctrl-P | Previous error |
 | Shift with an arrow, Home, End or Page key | Select |
@@ -151,6 +152,14 @@ To add it to your project, for Blood 0.0.20, put this in `package.blood` and run
 | Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end |
 
 Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not every terminal allows it, and tmux needs `set -g allow-passthrough on`. Ctrl-V pastes what you last copied in `stafr`. For text from other programs, use your terminal's own paste key.
+
+## Projects
+
+`stafr FOLDER` lists the files in a folder. Type parts of a name, such as `edapp` for `editor/app.blood`, and press Enter to open the first match. Ctrl-T brings the list back.
+
+If you started with a file instead, Ctrl-T lists the Blood workspace or package around it, or else its Git repository, or else its folder.
+
+The list leaves out hidden files and those that Git ignores, and stops at 20,000 files. One file is open at a time.
 
 ## Errors
 

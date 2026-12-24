@@ -27,11 +27,17 @@ pub enum Msg {
 
 /// The request for the file at `path`, or nothing if it isn't in a Blood project.
 pub fn request_for(path: str, id: u64) -> Option<Request> needs { std.sys.Fs } {
-    for marker in ["workspace.blood", "package.blood"] {
+    let root = folder_with(path, ["workspace.blood", "package.blood"])?
+    .Some(Request { id, path: std.path.relative(root, path), root: move root })
+}
+
+/// The nearest folder above `path` that holds the first of `markers`, or else the next one.
+priv fn folder_with(path: str, markers: [str]) -> Option<str> needs { std.sys.Fs } {
+    for marker in markers {
         let folder = std.path.parent(path) ?? ""
         while folder != "" {
             let found = std.sys.Fs.exists(std.path.join(folder, marker)) ?? false
-            if found { return .Some(Request { id, path: std.path.relative(folder, path), root: move folder }) }
+            if found { return .Some(move folder) }
             folder = std.path.parent(folder) ?? ""
         }
     }
