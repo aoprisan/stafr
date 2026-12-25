@@ -1,4 +1,4 @@
-# Blood 0.0.22 is pinned in workspace.blood.
+# Blood 0.0.23 is pinned in workspace.blood.
 set shell := ["bash", "-euo", "pipefail", "-c"]
 export PATH := env("HOME") + "/.blood/bin:" + env("PATH")
 

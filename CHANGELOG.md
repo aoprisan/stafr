@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Needs Blood 0.0.22 to build, and to use the widget.
+- Needs Blood 0.0.23 to build, and to use the widget.
+- Up and Down keep the column when they cross a shorter line.
 
 ## 0.2.0
 

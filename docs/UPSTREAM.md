@@ -1,6 +1,6 @@
 # Problems found in Blood and tui
 
-All of these were found in 0.0.20 and are still there in 0.0.22. None has been reported upstream yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 2, 3, 5 and 7, so a fixed version shows up as a failing test.
+All of these were found in 0.0.20. Item 2 is fixed in 0.0.23. None has been reported upstream yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 3, 5 and 7, so a fixed version shows up as a failing test.
 
 ## 1. `TextInputState` has no way to place the caret
 
@@ -14,7 +14,7 @@ assert input.caret() == 7
 
 Go to line, find, next error and mouse clicks all need this. **Suggested fix:** `TextInputState.set_caret(mut s, at: u64)`, snapped to a grapheme.
 
-## 2. Moving up or down forgets the column
+## 2. Moving up or down forgets the column (fixed in 0.0.23)
 
 Reported as [anomalyco/blood#3827](https://github.com/anomalyco/blood/issues/3827).
 
@@ -25,7 +25,7 @@ let _ = input.handle_key(tui.KeyEvent { code: terminal.KEY_DOWN })
 assert input.caret() == 6 // the start of the last line, not its end (10)
 ```
 
-`move_vertical` measures the column from the current caret every time. **Suggested fix:** remember the wanted column until the next horizontal move or edit. stafr behaves the same way for now, also for its own Page Up and Page Down.
+The arrow keys now remember the column. stafr's own Page Up and Page Down still measure it from the current caret.
 
 ## 3. Tabs take no space in an input
 
