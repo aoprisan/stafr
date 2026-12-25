@@ -5,7 +5,7 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 ## Before writing Blood
 
 - Blood is pre-alpha. Don't write it from memory: read `.claude/skills/blood/SKILL.md`, then use `blood guide <topic>` and `blood show NAME`.
-- The toolchain is pinned to 0.0.22 in `workspace.blood`. To read the `tui` source, clone github.com/anomalyco/blood at tag v0.0.22 outside this repo.
+- The toolchain is pinned to 0.0.23 in `workspace.blood`. To read the `tui` source, clone github.com/anomalyco/blood at tag v0.0.23 outside this repo.
 
 ## Layout
 
