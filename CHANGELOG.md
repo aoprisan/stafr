@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+For Blood 0.0.23.
+
+**The editor**
+- Keeps a copy of unsaved text. After a crash, a closed terminal or a lost connection, opening the file again offers to bring it back.
+- Refuses pipes, devices and files over 100 MB. Before, a pipe hung it, and a device such as `/dev/zero` used up all memory.
+
+**The widget**
+- New: `Editor.revision` tells whether the text has changed.
+
+**Both**
 - Needs Blood 0.0.23 to build, and to use the widget.
 - Up and Down keep the column when they cross a shorter line.
 

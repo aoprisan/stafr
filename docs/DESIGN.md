@@ -234,3 +234,19 @@ Release build, typical of three runs, with the disk cache warm. The first listin
 - Only the lines that differ are replaced. So the caret stays at its text, also when lines were added above it.
 - If the file is gone or isn't readable text, nothing changes.
 - The program doesn't watch the file. It notices a change at the next save or Ctrl-L.
+
+## Unsaved text
+
+- Every signal that ends the program did so at once, and the text was lost. `tui.run` puts the terminal back but tells the program nothing, and a trap or SIGKILL can't be caught at all. So the text is written while typing goes on, not at the end.
+- The file itself is never touched before Ctrl-S. The copy goes to the user's state folder, because one next to the file would show up in Git and in file lists.
+- A thread writes it: the first change at once, then the newest text once a second. The drawing thread only hands the text over.
+- Each running program has one copy, named after a hash of the file's path and its own id, and holds a lock with that id until it ends. The system frees the lock however the program ends. So a copy without a lock is left over, and the same file open in two terminals raises no false question.
+- Bringing the text back is one undo step. The old copy stays until the text is saved or discarded, so a second crash loses nothing either.
+- Later is an answer too: Esc leaves the copy for the next time.
+- It is not flushed to the disk, so a power cut can lose it. Flushing every second would keep slow disks busy.
+
+Tried with SIGTERM, SIGHUP, SIGKILL, SIGSEGV and a terminal that went away.
+
+## Files that don't open
+
+A pipe has no end to wait for, and a device may have none at all, so only regular files open. The limit of 100 MB is about memory: each key copies the text. With 50 MB and 2 million lines the program took 264 MB, a key about 0.1 s, and jumping to the end 0.45 s.

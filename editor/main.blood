@@ -3,7 +3,7 @@
 namespace editor
 
 /// Also in each package.blood and CHANGELOG.md. `just version` compares them.
-const VERSION: str = "0.2.0"
+const VERSION: str = "0.3.0"
 
 const USAGE: str = "usage: stafr [FILE or FOLDER]\n       stafr --version"
 
@@ -22,7 +22,11 @@ pub fn main() -> u8 {
             return 2
         }
         match move start(path) {
-            .Ok(app) => edit(move app),
+            .Ok(app) => {
+                app.keep_in = keep_folder()
+                app.look_for_copy()
+                edit(move app)
+            },
             .Err(why) => {
                 std.sys.Stdio.eprintln("stafr: $why")
                 1
@@ -44,7 +48,7 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out("$text\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
 }
 
-priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let config = tui.RunConfig { mouse: false, title: "stafr" }
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
     let state = move app
@@ -53,7 +57,17 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
     let waker = wake.waker()
     let inbox = std.sync.Channel.unbounded<Msg>()
     let requests = std.sync.Channel.unbounded<Request>()
+    let keeps = std.sync.Channel.unbounded<Keep>()
+    let folder = state.keep_in.clone()
+    // Another process may have had the same number before.
+    let id = "${std.os.current_pid()}-${std.sys.Clock.now()}"
     let code = scope {
+        let keeper = fork {
+            serve_keeps(keeps, folder, id, KEEP_NS) { why =>
+                let _ = inbox.send(.NotKept { why: why.clone() })
+                let _ = waker.wake()
+            }
+        }
         let checker = fork {
             serve_checks(requests, CHECK) { move msg =>
                 let _ = inbox.send(move msg)
@@ -70,15 +84,21 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio
                 if a.to_clipboard.take() is .Some(text) {
                     if !copy_out(terminal.clip_seq_for(text, caps.mux)) { a.note = "Only copied for Ctrl-V here" }
                 }
+                // Leaving this way, the text is saved or not wanted. Any other end leaves the copy.
+                let keep: Option<Keep> = if action is .Quit { .Some(Keep.Nothing) } else { a.to_keep() }
+                if keep is .Some(order) { let _ = keeps.try_send(order) }
                 action
             },
         )
+        std.sync.Channel.close(keeps)
+        std.tasks.Task.join_ok(move keeper)
         std.sync.Channel.close(requests)
         std.tasks.Task.join_ok(move checker)
         code
     }
     let _ = std.sync.Channel.into_vec(move requests)
     let _ = std.sync.Channel.into_vec(move inbox)
+    let _ = std.sync.Channel.into_vec(move keeps)
     terminal.WakeChannel.close(move wake)
     code.to_u8()
 }

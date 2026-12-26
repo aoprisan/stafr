@@ -439,6 +439,7 @@ test "a missing compiler is reported, not fatal" {
             match move msg {
                 .CheckDone { outcome: .Failed { why }, .. } => results.push(why),
                 .CheckDone { outcome: .Checked { .. }, .. } => results.push("checked"),
+                .NotKept { .. } => {},
             }
         }
         let _ = std.sync.Channel.into_vec(move requests)
@@ -930,5 +931,121 @@ test "a long path keeps its end in the status bar" {
         let r = folder_rig(folder)?
         r.send("\rx")
         assert shows(r, "/țintă.md [modified]") && !shows(r, "un dosar")
+    }
+}
+
+test "refuses devices, pipes and huge files" {
+    provide { std.sys.Host } {
+        assert open_file("/dev/zero") is .Err(why) && why == "/dev/zero: not a regular file"
+    }
+    provide { std.sys.MemFs } {
+        put("/a", "one")?
+        assert open_file("/a") is .Ok(_)
+        assert odd_file("/a") is .None && odd_file("/gone") is .None
+    }
+}
+
+/// Runs the keeper on orders that are all there from the start.
+fn keep_all(move orders: Vec<Keep>, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let line = std.sync.Channel.unbounded<Keep>()
+    for one in move orders { let _ = line.try_send(move one) }
+    std.sync.Channel.close(line)
+    serve_keeps(line, "/state/stafr", id, 0) { why => assert why == "" }
+    let _ = std.sync.Channel.into_vec(move line)
+}
+
+fn names(folder: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list(folder) ?? []).len() }
+
+test "unsaved text comes back after a crash" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/a", "one\n")?
+        let r = open_rig("/a")?
+        assert r.app.to_keep() is .None
+        r.app.keep_in = "/state/stafr"
+        assert r.app.to_keep() is .None
+        r.send("ș🛒")
+        let .Some(order) = r.app.to_keep() else { assert false; return }
+        assert r.app.to_keep() is .None
+        keep_all([order], "7")
+
+        let next = open_rig("/a")?
+        next.app.keep_in = "/state/stafr"
+        next.app.look_for_copy()
+        next.draw()
+        assert shows(next, "Found unsaved text")
+        // Another key is no answer, and later means later.
+        next.send("x")
+        assert next.app.editor.text() == "one\n"
+        next.send(ESC)
+        assert next.app.question is .None
+        next.app.look_for_copy()
+        next.send("y")
+        assert next.app.editor.text() == "ș🛒one\n" && next.app.modified() && disk("/a")? == "one\n"
+        assert names("/state/stafr") == 2
+        next.send(CTRL_S)
+        assert disk("/a")? == "ș🛒one\n" && names("/state/stafr") == 0
+        assert next.app.to_keep() is .None
+        next.app.look_for_copy()
+        assert next.app.question is .None
+    }
+}
+
+test "a copy goes when it is not wanted, saved, or another file is open" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/a", "one")?
+        keep_all([.Text { path: "/a", text: "two" }], "7")
+        // The newest of several is the one that counts.
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        keep_all([.Text { path: "/a", text: "three" }], "8")
+        keep_all([.Text { path: "/b", text: "other" }], "9")
+        let r = open_rig("/a")?
+        r.app.keep_in = "/state/stafr"
+        r.app.look_for_copy()
+        assert r.app.found is .Some(f) && f.files.len() == 2
+        r.send("n")
+        assert r.app.editor.text() == "one" && names("/state/stafr") == 2
+
+        keep_all([.Text { path: "/a", text: "one" }], "7")
+        r.app.look_for_copy()
+        assert r.app.question is .None && names("/state/stafr") == 2
+
+        keep_all([.Text { path: "/a", text: "x" }, .Nothing], "7")
+        assert names("/state/stafr") == 2
+    }
+}
+
+test "leaves the copy of a program that still runs alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        keep_all([.Text { path: "/a", text: "two" }], "7")
+        let held = std.sys.Fs.lock_path("/state/stafr/7")?
+        assert find_copy("/state/stafr", "/a", "one") is .None
+        std.sys.Fs.Lock.release(move held)
+        assert find_copy("/state/stafr", "/a", "one") is .Some(_)
+        assert find_copy("", "/a", "one") is .None
+        assert find_copy("/nowhere", "/a", "one") is .None
+        // Something else in the folder does no harm.
+        put("/state/stafr/${copy_prefix("/a")}8", "{ not json")?
+        assert find_copy("/state/stafr", "/a", "one") is .Some(_)
+    }
+}
+
+test "keeps the newest text while more comes in, and quits without waiting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folder = "/tmp/stafr-keep-${std.os.current_pid()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let line = std.sync.Channel.unbounded<Keep>()
+        let start = std.sys.Clock.now()
+        scope {
+            let keeper = fork { serve_keeps(line, folder, "1", 60_000_000_000) { why => assert why == "" } }
+            for i in 0..200 { let _ = line.try_send(.Text { path: "/a", text: "text $i" }) }
+            std.sync.Channel.close(line)
+            std.tasks.Task.join_ok(move keeper)
+        }
+        let _ = std.sync.Channel.into_vec(move line)
+        assert std.sys.Clock.now() - start < 30_000_000_000
+        assert find_copy(folder, "/a", "") is .Some(f) && f.text == "text 199"
+        // Only the owner can read any of it.
+        assert std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+        for one in std.sys.Fs.list(folder)? { if !one.name.starts_with(".") { assert std.sys.Fs.stat("$folder/${one.name}")?.mode & 0o777 == 0o600 } }
     }
 }

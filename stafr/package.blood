@@ -2,7 +2,7 @@
 /// reading the environment, which `terminal` needs.
 Package {
     name: "stafr"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: [.Env]
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },

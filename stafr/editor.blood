@@ -60,6 +60,10 @@ pub fn Editor.new<H: Highlighter>(move text: str, move colours: H) -> Editor<H> 
 
 pub fn Editor.text<H: Highlighter>(e: Editor<H>) -> view str from { e } { e.text }
 
+/// Changes with every change of the text, undo and redo included. It tells whether a copy of the text is
+/// still current without comparing it. Another editor counts on its own.
+pub fn Editor.revision<H: Highlighter>(e: Editor<H>) -> u64 { e.rev }
+
 /// Byte offset of the caret.
 pub fn Editor.caret<H: Highlighter>(e: Editor<H>) -> u64 { e.input.caret() }
 

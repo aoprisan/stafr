@@ -25,8 +25,12 @@ pub fn no_file() -> File { File { name: "", path: "", disk: .None, crlf: false }
 
 pub fn File.is_none(f: File) -> bool { f.path == "" }
 
+/// The largest file that opens. Each key copies the whole text, and undo keeps some of it too.
+const MOST_BYTES: u64 = 100_000_000
+
 /// Reads the file, or starts a new one if there is none. Returns it with its text, or says why not.
 pub fn open_file(name: str) -> std.Result<(File, str), str> needs { std.sys.Fs } {
+    if odd_file(name) is .Some(why) { return .Err("$name: $why") }
     try {
         let path = std.sys.Fs.resolve(name)?
         let disk = read_disk(path)?
@@ -69,9 +73,17 @@ pub fn File.save(mut f: File, text: str, overwrite: bool) -> Saved needs { std.s
     }
 }
 
+/// Why what is at `path` can't be edited, if it is there at all.
+priv fn odd_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let found = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? } catch { std.sys.IoError { .. } => return .None }
+    if found.kind is .Other { return .Some("not a regular file") }
+    if found.kind is .File && found.len > MOST_BYTES { .Some("larger than 100 MB") } else { .None }
+}
+
 priv fn read_disk(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
     try {
-        .Some(std.sys.Fs.read(path)?)
+        // Never waits for a pipe, and never reads a device without an end.
+        .Some(std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path, MOST_BYTES)?))
     } catch {
         std.sys.IoError { kind: .NotFound, .. } => .None,
         e => fail e,

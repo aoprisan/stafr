@@ -11,6 +11,8 @@ pub enum Question {
     Overwrite { then_quit: bool }
     /// Open another file with unsaved changes in this one?
     Leave
+    /// Bring back unsaved text that an earlier run left?
+    Restore
 }
 
 /// What is being typed in the status bar.
@@ -58,6 +60,12 @@ pub struct App {
     priv elsewhere: Option<Place> = .None
     /// Where to go once the question about unsaved changes is answered.
     priv target: Option<Place> = .None
+    /// The folder for copies of unsaved text, or "" to keep none. See keep.blood.
+    pub keep_in: str = ""
+    /// Unsaved text of this file from an earlier run.
+    priv found: Option<Found> = .None
+    /// The path and the revision of the text in the last copy, or `None` when there is none.
+    priv kept: Option<(str, u64)> = .None
     /// How the newest check stands, for the status bar.
     pub check_state: str = ""
 }
@@ -69,6 +77,25 @@ pub fn App.new(move file: File, move text: str) -> App {
 }
 
 pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
+
+/// Looks for unsaved text that an earlier run left of this file, and asks what to do with it.
+pub fn App.look_for_copy(mut a: App) needs { std.sys.Fs } {
+    a.found = find_copy(a.keep_in, a.file.path, a.editor.text())
+    if a.found is .Some(_) { a.question = .Restore }
+}
+
+/// What to keep now, if that has changed since the last call.
+pub fn App.to_keep(mut a: App) -> Option<Keep> {
+    if a.keep_in == "" { return .None }
+    let now: Option<(str, u64)> = if a.modified() { .Some((a.file.path.clone(), a.editor.revision())) } else { .None }
+    if now == a.kept { return .None }
+    a.kept = now
+    if a.kept is .None { return .Some(.Nothing) }
+    .Some(.Text { path: a.file.path.clone(), text: a.editor.text().to_owned() })
+}
+
+/// Unsaved text from an earlier run is saved by now, or not wanted.
+priv fn forget_found(mut a: App) needs { std.sys.Fs } { if a.found.take() is .Some(f) { f.remove() } }
 
 /// Never returns `.None` for a key, because `tui.run` quits on Ctrl-C if we do.
 pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs } {
@@ -267,6 +294,8 @@ priv fn parse_place(text: str) -> Option<(u64, u64)> {
 
 priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     if key.code == terminal.KEY_ESCAPE {
+        // The text stays where it is, for the next time.
+        if a.question is .Restore { a.found = .None }
         a.question = .None
         a.target = .None
         return .Redraw
@@ -282,10 +311,26 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if load || (no && asked is .Overwrite { .. }) { a.target = .None }
     if load { a.reload(); return .Redraw }
     match asked {
-        .Quit => if yes { a.save(false, true) } else { .Quit },
+        .Restore => {
+            if yes {
+                // Its files stay until this is saved.
+                if a.found is .Some(f) { a.editor.set_text(f.text) }
+                a.note = "Not saved yet. Ctrl-Z goes back to the file"
+            } else {
+                forget_found(mut a)
+                a.note = "Deleted"
+            }
+            .Redraw
+        },
+        .Quit => {
+            if yes { return a.save(false, true) }
+            forget_found(mut a)
+            .Quit
+        },
         .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
         .Leave => {
             if yes { return a.save(false, false) }
+            forget_found(mut a)
             if a.target.take() is .Some(to) { open_place(mut a, to) }
             .Redraw
         },
@@ -297,6 +342,7 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
     match a.file.save(a.editor.text(), overwrite) {
         .Done => {
             a.saved = a.editor.text().to_owned()
+            forget_found(mut a)
             a.note = "Saved"
             if then_quit { return .Quit }
             if a.target.take() is .Some(to) { open_place(mut a, to); return .Redraw }
@@ -324,6 +370,7 @@ priv fn App.reload(mut a: App) needs { std.sys.Fs } {
             a.editor.set_text(text)
             a.file = move file
             a.saved = move text
+            forget_found(mut a)
             want_check(mut a)
         },
         .Err(why) => { a.note = "Not loaded: $why" },
@@ -358,6 +405,7 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
             }
             .Redraw
         },
+        .NotKept { why } => { a.note = "No copy of unsaved text: $why"; .Redraw },
     }
 }
 
@@ -419,6 +467,7 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
         .None => "",
         .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
         .Leave => "Save changes before opening another file? y: save, n: discard, Esc: cancel",
+        .Restore => "Found unsaved text of this file. y: bring it back, n: delete it, Esc: later",
         .Overwrite { .. } => "The file changed on disk. y: overwrite, r: load it, n: cancel",
     }
     let (line, column) = a.editor.position()

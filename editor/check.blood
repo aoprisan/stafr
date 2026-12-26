@@ -23,6 +23,8 @@ pub enum Outcome {
 
 pub enum Msg {
     CheckDone { id: u64, outcome: Outcome }
+    /// Unsaved text can't be kept.
+    NotKept { why: str }
 }
 
 /// The request for the file at `path`, or nothing if it isn't in a Blood project.

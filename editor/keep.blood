@@ -1,0 +1,161 @@
+/// A copy of unsaved text, so that a crash, a closed terminal or a lost connection doesn't take it.
+///
+/// Each running program has one copy at most, in a file of its own, and holds a lock as long as it runs.
+/// So a copy whose lock is free belongs to a program that ended without cleaning up.
+namespace editor
+
+/// The least time between two writes of the copy.
+pub const KEEP_NS: u64 = 1_000_000_000
+
+/// What should be kept from now on.
+pub enum Keep {
+    Text { path: str, text: str }
+    /// Everything is saved, or was thrown away.
+    Nothing
+}
+
+/// What a copy holds.
+@derive(std.Json)
+priv struct Copied { path: str, text: str }
+
+/// Unsaved text that an earlier run left, and the files that hold it and any older ones.
+pub struct Found { pub text: str, priv files: Vec<str> }
+
+/// The folder for the copies, or "" if there is no place for them.
+pub fn keep_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(state) { return std.path.join(state, "stafr") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return std.path.join(home, ".local/state/stafr") }
+    ""
+}
+
+/// The start of the name of every copy of the file at `path`.
+priv fn copy_prefix(path: str) -> str {
+    let h = std.hash.Xxh64.new(0)
+    h.update(path)
+    let out = std.bytes.Bytes.new()
+    out.push_hex(h.finish(), 16, std.enc.Case.Lower)
+    "${out.to_str() ?? ""}-"
+}
+
+/// Keeps what `orders` asks for, until the channel closes. `id` names this program among all that run.
+/// A copy stays behind only if the last order was to keep one. `report` hears why that failed, once.
+pub fn serve_keeps(orders: std.sync.Channel<Keep>, folder: str, id: str, gap_ns: u64, report: |str| -> ()) needs { std.sys.Fs, std.sys.Clock } {
+    // The folder is only made once there is something to keep.
+    let first = loop {
+        let one = orders.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if one is .Text { .. } { break one }
+    }
+    let lock = try { make_private_folder(folder)?; std.sys.Fs.lock_path(std.path.join(folder, id))? } catch {
+        std.sys.IoError { kind, .. } => {
+            report(kind.message())
+            loop { let _ = orders.recv() catch { std.sync.ChannelClosed { .. } => return } }
+        }
+    }
+    let written = keep_newest(orders, move first, folder, id, gap_ns, report)
+    if written == "" { remove_quietly(lock_file(folder, id)) }
+    std.sys.Fs.Lock.release(move lock)
+}
+
+/// Carries out the orders, and gives the file that is left at the end, or "".
+priv fn keep_newest(orders: std.sync.Channel<Keep>, move first: Keep, folder: str, id: str, gap_ns: u64, report: |str| -> ()) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let written = ""
+    let reported = false
+    let next_write = 0u64
+    let pending: Option<Keep> = .Some(first)
+    loop {
+        let order = if pending.take() is .Some(one) { one } else { orders.recv() catch { std.sync.ChannelClosed { .. } => return written } }
+        // Only the newest one matters.
+        while orders.len() > 0 { if orders.try_recv() is .Ok(newer) { order = newer } }
+        let .Text { path, text } = order else {
+            if written != "" { remove_quietly(written); written = "" }
+            continue
+        }
+        // While someone types, once in a while is enough.
+        let wait = next_write.saturating_sub(std.sys.Clock.now())
+        if wait > 0 && orders.recv_timeout(wait) is .Ok(newer) { pending = .Some(newer); continue }
+        let file = std.path.join(folder, "${copy_prefix(path)}$id")
+        try {
+            write_private(file, std.json.encode<Copied>(Copied { path, text }))?
+            // Of the file that was open before.
+            if written != "" && written != file { remove_quietly(written) }
+            written = file
+        } catch {
+            std.sys.IoError { kind, .. } => { if !reported { reported = true; report(kind.message()) } }
+        }
+        next_write = std.sys.Clock.now().saturating_add(gap_ns)
+    }
+}
+
+/// A copy that can't be removed only means one question too many the next time.
+priv fn remove_quietly(path: str) needs { std.sys.Fs } {
+    let _done = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The file that `Fs.lock_path` makes.
+priv fn lock_file(folder: str, id: str) -> str { std.path.join(folder, ".$id.lock") }
+
+priv fn make_private_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? { return }
+    std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+    // Another one that starts now may be faster.
+    std.sys.Fs.create_dir_mode(folder, 448) catch { e => if !std.sys.Fs.exists(folder)? { fail e } }
+}
+
+/// Only the owner can read it, because the file it copies may be secret.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, 384)?
+    f.write_all(text) catch { e => { f.abort(); fail e } }
+    f.commit()?
+}
+
+/// The unsaved text of the file at `path` that an earlier run left, the newest if there are several.
+/// Copies that hold only `text`, which is what is on disk, are removed.
+pub fn find_copy(folder: str, path: str, text: str) -> Option<Found> needs { std.sys.Fs } {
+    if folder == "" || path == "" { return .None }
+    let prefix = copy_prefix(path)
+    let files: Vec<str> = []
+    let best: Option<str> = .None
+    let newest = 0i64
+    for item in std.sys.Fs.list(folder) ?? [] {
+        if !item.name.starts_with(prefix) { continue }
+        let id = item.name[prefix.len()..item.name.len()].clone()
+        let file = std.path.join(folder, item.name)
+        if in_use(folder, id) { continue }
+        let .Some(copy) = read_copy(file) else { continue }
+        if copy.path != path { continue }
+        if copy.text == text { remove_copy(file); continue }
+        let when = try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
+        if best is .None || when >= newest { best = .Some(copy.text.clone()); newest = when }
+        files.push(file)
+    }
+    let .Some(found) = best else { return .None }
+    .Some(Found { text: found, files })
+}
+
+/// Whether the program with this `id` still runs.
+priv fn in_use(folder: str, id: str) -> bool needs { std.sys.Fs } {
+    try {
+        match std.sys.Fs.try_lock_path(std.path.join(folder, id))? {
+            .Some(lock) => { std.sys.Fs.Lock.release(move lock); false }
+            .None => true
+        }
+    } catch { std.sys.IoError { .. } => true }
+}
+
+priv fn read_copy(file: str) -> Option<Copied> needs { std.sys.Fs } {
+    try { .Some(std.json.decode<Copied>(std.sys.Fs.read_text(file)?)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn remove_copy(file: str) needs { std.sys.Fs } {
+    remove_quietly(file)
+    let name = std.path.file_name(file) ?? ""
+    let cut = std.text.find(name, "-") ?? return
+    remove_quietly(lock_file(std.path.parent(file) ?? "", name[cut + 1..name.len()]))
+}
+
+/// Removes the files, once the text is saved or not wanted.
+pub fn Found.remove(f: Found) needs { std.sys.Fs } { for file in f.files { remove_copy(file) } }

@@ -32,6 +32,7 @@ priv fn open_place(mut a: App, to: Place) needs { std.sys.Fs } {
             a.file = move file
             a.saved = move text
             want_check(mut a)
+            a.look_for_copy()
         },
         .Err(why) => { a.note = "Not opened: $why" },
     }

@@ -1,7 +1,7 @@
 /// The `stafr` program: files, key bindings and the status bar around the widget.
 Package {
     name: "editor"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "editor.main"
     deps: [
         Dep { name: "stafr", source: .Workspace, caps: [.Env], allow_ffi: true },

@@ -1,6 +1,6 @@
 # Problems found in Blood and tui
 
-All of these were found in 0.0.20. Item 2 is fixed in 0.0.23. None has been reported upstream yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 3, 5 and 7, so a fixed version shows up as a failing test.
+All of these were found in 0.0.20. Item 2 is fixed in 0.0.23. Items 2, 7 and 8 are reported upstream, the others not yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 3, 5 and 7, so a fixed version shows up as a failing test.
 
 ## 1. `TextInputState` has no way to place the caret
 
@@ -72,3 +72,14 @@ pub fn size(text: str) -> u64 { name(text[0..1]).len() }
 It happens with any function that returns a `str`, such as `std.text.replace`, and with trait functions. `from {}` changes nothing. The call is accepted with `name(text)`, with `name(text[0..1].clone())`, and if the parameter is `text: view str`.
 
 **In `stafr`:** `Highlighter.line` takes a `view str`, which is what it gets anyway.
+
+## 9. `RunConfig.tick_ms` does nothing
+
+Found in 0.0.23. `tui.RunConfig` has a public field `tick_ms`, but `pkg/tui/runtime.blood` never reads it, and no event comes from it. A program that wants to do something a second after the last key gets no turn:
+
+```blood
+let config = tui.RunConfig { tick_ms: 1000 }
+// `on_event` is only called for keys, pastes and the like.
+```
+
+**In `stafr`:** a thread of its own waits and writes the copy of unsaved text, which also keeps the disk away from the drawing. **Suggested fix:** an event for the tick, or no such field.
