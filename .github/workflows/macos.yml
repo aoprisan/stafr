@@ -1,0 +1,26 @@
+# Apart from `ci`, because GitHub doesn't always have a Mac free.
+name: macos
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      BLOOD: 0.0.23
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install just
+        run: pipx install rust-just==1.60.0
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+      - run: just setup
+      - run: just gate
