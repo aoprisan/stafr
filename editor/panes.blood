@@ -1,0 +1,506 @@
+/// Open files as tabs, and panes that show them next to each other.
+///
+/// The file in use is in `App` itself. Every other one is a `Doc` in its pane. The place of the one in use
+/// there holds an empty `Doc`, until `swap_out` puts it back to go to another.
+namespace editor
+
+/// An open file with its editor and what is known about it.
+pub struct Doc {
+    pub file: File
+    pub editor: stafr.Editor<Colours>
+    pub saved: str
+    /// Whether the text differs from `saved`. Only kept up to date here, not for the file in use.
+    pub modified: bool = false
+    priv found: Option<Found> = .None
+    priv kept: Option<(str, u64)> = .None
+    priv elsewhere: Option<Place> = .None
+    priv check_state: str = ""
+    priv check_root: str = ""
+    /// Quitting may lose its changes.
+    priv dropped: bool = false
+    /// When it was last in use, as a count.
+    priv used: u64 = 0
+}
+
+/// A part of the screen with tabs of its own. There is always one, and it always has a tab, if only
+/// for no file.
+pub struct Pane {
+    pub docs: Vec<Doc>
+    /// The tab that shows.
+    pub at: u64 = 0
+    /// Whether it is under the pane before it, rather than to the right of all before it.
+    pub below: bool = false
+    /// Its part of the width among the columns, which counts for the first in each, and of the height in
+    /// its column.
+    priv wide: u64 = 1
+    priv tall: u64 = 1
+    /// The first tab on screen.
+    priv first: u64 = 0
+}
+
+/// The least a pane can be used with.
+const PANE_WIDE: u64 = 16
+const PANE_TALL: u64 = 4
+
+/// How many closed files can be opened again.
+const MOST_CLOSED: u64 = 50
+
+priv fn empty_doc() -> Doc { Doc { file: no_file(), editor: stafr.Editor.new("", colours_for("")), saved: "" } }
+
+/// One pane without a file, which is how the program starts.
+priv fn one_pane() -> Vec<Pane> { [Pane { docs: [empty_doc()] }] }
+
+/// Changes places between the file in use and its place in the pane.
+priv fn exchange(mut a: App) {
+    let panes = std.mem.take(mut a.panes)
+    let pane = a.pane
+    let at = panes[pane].at
+    let d = std.mem.replace(mut panes[pane].docs[at], empty_doc())
+    std.mem.swap(mut a.file, mut d.file)
+    std.mem.swap(mut a.editor, mut d.editor)
+    std.mem.swap(mut a.saved, mut d.saved)
+    std.mem.swap(mut a.found, mut d.found)
+    std.mem.swap(mut a.kept, mut d.kept)
+    std.mem.swap(mut a.elsewhere, mut d.elsewhere)
+    std.mem.swap(mut a.check_state, mut d.check_state)
+    std.mem.swap(mut a.check_root, mut d.check_root)
+    std.mem.swap(mut a.dropped, mut d.dropped)
+    panes[pane].docs[at] = move d
+    a.panes = move panes
+}
+
+/// Puts the file in use into its pane, so that the panes hold them all. `swap_in` takes out the one that
+/// is to be used then.
+priv fn swap_out(mut a: App) {
+    let modified = a.modified()
+    exchange(mut a)
+    a.uses += 1
+    let (pane, at) = (a.pane, a.panes[a.pane].at)
+    a.panes[pane].docs[at].modified = modified
+    a.panes[pane].docs[at].used = a.uses
+}
+
+priv fn swap_in(mut a: App) { exchange(mut a) }
+
+/// Whether tab `at` of `pane` is the one in use, and so in `App` and not there.
+fn App.in_use(a: App, pane: u64, at: u64) -> bool { pane == a.pane && at == a.panes[pane].at }
+
+/// The path of a tab's file, wherever that is.
+fn App.path_of(a: App, pane: u64, at: u64) -> str {
+    if a.in_use(pane, at) { a.file.path.clone() } else { a.panes[pane].docs[at].file.path.clone() }
+}
+
+/// The tab of `pane` that has the file at `path`.
+fn App.tab_with(a: App, pane: u64, path: str) -> Option<u64> {
+    for at in 0..a.panes[pane].docs.len() { if a.path_of(pane, at) == path { return .Some(at) } }
+    .None
+}
+
+/// Whether the file in use is open in another pane too.
+priv fn App.has_twin(a: App) -> bool {
+    for p in 0..a.panes.len() { if p != a.pane && a.tab_with(p, a.file.path) is .Some(_) { return true } }
+    false
+}
+
+/// Goes to a tab, in this pane or another.
+priv fn show_tab(mut a: App, pane: u64, at: u64) needs { std.sys.Fs } {
+    if !a.in_use(pane, at) {
+        forget_aid(mut a)
+        swap_out(mut a)
+        a.pane = pane
+        a.panes[pane].at = at
+        swap_in(mut a)
+        now_here(mut a)
+    }
+    if !a.file.is_none() { a.tree.focused = false }
+}
+
+/// Follows a change of the file in use.
+priv fn now_here(mut a: App) needs { std.sys.Fs } {
+    forget_aid(mut a)
+    if a.file.is_none() { return }
+    follow_file(mut a)
+    // A check for another project may have stopped the one for this.
+    if a.check_state == "Checking" && a.check_root != a.checking { want_check(mut a) }
+}
+
+/// Adds a tab for `d` after the one in use, and goes there. Without a file, `d` takes that place.
+priv fn add_tab(mut a: App, move d: Doc) {
+    let bare = a.file.is_none()
+    swap_out(mut a)
+    let pane = a.pane
+    let at = a.panes[pane].at
+    if bare {
+        a.panes[pane].docs[at] = move d
+    } else {
+        a.panes[pane].docs.insert(at + 1, move d) ?? ()
+        a.panes[pane].at = at + 1
+    }
+    swap_in(mut a)
+}
+
+/// Another tab's worth of the file in use, for another pane.
+priv fn twin_of(a: App) -> Doc {
+    let d = Doc {
+        file: a.file.clone(), editor: stafr.Editor.new(a.editor.text().to_owned(), colours_for(a.file.language())), saved: a.saved.clone(),
+        elsewhere: a.elsewhere.clone(), check_state: a.check_state.clone(), check_root: a.check_root.clone(),
+    }
+    d.editor.look_like(a.editor)
+    d.kept = kept_as(a, d.editor.revision())
+    d
+}
+
+/// Opens in this pane a file that another one has open, with its unsaved changes. Returns false if none does.
+priv fn share_tab(mut a: App, path: str) -> bool {
+    for p in 0..a.panes.len() {
+        if p == a.pane { continue }
+        let .Some(at) = a.tab_with(p, path) else { continue }
+        let home = a.pane
+        swap_out(mut a)
+        a.pane = p
+        let shown = a.panes[p].at
+        a.panes[p].at = at
+        swap_in(mut a)
+        let d = twin_of(a)
+        swap_out(mut a)
+        a.panes[p].at = shown
+        a.pane = home
+        swap_in(mut a)
+        add_tab(mut a, move d)
+        return true
+    }
+    false
+}
+
+/// Brings the same file in other panes up to date with the one in use.
+priv fn mirror(mut a: App) {
+    if a.panes.len() < 2 || a.file.is_none() { return }
+    let modified = a.modified()
+    for p in 0..a.panes.len() {
+        if p == a.pane { continue }
+        let .Some(at) = a.tab_with(p, a.file.path) else { continue }
+        let saved = a.panes[p].docs[at].saved != a.saved
+        a.panes[p].docs[at].editor.set_text(a.editor.text())
+        a.panes[p].docs[at].modified = modified
+        if saved {
+            a.panes[p].docs[at].saved = a.saved.clone()
+            a.panes[p].docs[at].file = a.file.clone()
+        }
+        // Undoing brings back the changes that quitting was to lose.
+        a.panes[p].docs[at].dropped = a.dropped
+    }
+}
+
+/// Closes the tab in use, with whatever isn't saved. The one used last before it shows next. Without
+/// another tab the pane goes too, and without another pane the tree is left.
+priv fn drop_tab(mut a: App) needs { std.sys.Fs } {
+    if a.closed.len() == MOST_CLOSED { let _ = a.closed.try_remove(0) }
+    a.closed.push(here(a))
+    let twin = a.has_twin()
+    if a.kept is .Some((path, _)) && !twin { a.gone.push(path.clone()) }
+    let root = a.project.clone() ?? project_of(a.file.path)
+    forget_aid(mut a)
+    swap_out(mut a)
+    let pane = a.pane
+    let at = a.panes[pane].at
+    let _ = a.panes[pane].docs.try_remove(at)
+    if a.panes[pane].docs.len() > 0 {
+        a.panes[pane].at = 0
+        for i in 0..a.panes[pane].docs.len() {
+            if a.panes[pane].docs[i].used > a.panes[pane].docs[a.panes[pane].at].used { a.panes[pane].at = i }
+        }
+    } else if a.panes.len() > 1 {
+        drop_pane(mut a, pane)
+    } else {
+        a.panes = one_pane()
+        a.pane = 0
+    }
+    swap_in(mut a)
+    if a.file.is_none() {
+        // The tree stays where it was.
+        a.project = .Some(root)
+        show_tree(mut a)
+    }
+    now_here(mut a)
+}
+
+/// Removes a pane without tabs. Those next to it take its room.
+priv fn drop_pane(mut a: App, pane: u64) {
+    let (below, wide) = (a.panes[pane].below, a.panes[pane].wide)
+    let _ = a.panes.try_remove(pane)
+    // The next one in the column becomes its first.
+    if !below && pane < a.panes.len() && a.panes[pane].below { a.panes[pane].below = false; a.panes[pane].wide = wide }
+    a.pane = if pane > 0 && (below || pane == a.panes.len()) { pane - 1 } else { pane }
+}
+
+/// Closes the tab in use, but asks first if that would lose changes.
+priv fn close_tab(mut a: App) needs { std.sys.Fs } {
+    if a.file.is_none() { a.note = "Ctrl-Q quits"; return }
+    if a.modified() && !a.has_twin() { a.question = .Close; return }
+    drop_tab(mut a)
+}
+
+/// Opens again the file that was closed last.
+priv fn reopen(mut a: App) needs { std.sys.Fs } {
+    if (try a.closed.pop()) is .Ok(place) { go_to(mut a, Place { path: from_here(place.path), ..place }) } else { a.note = "Nothing was closed" }
+}
+
+/// Goes on to quit, unless a file has changes that nobody has decided about. Then shows it and asks.
+priv fn quit(mut a: App) -> tui.Action needs { std.sys.Fs } {
+    if !a.modified() || a.dropped {
+        let next: Option<(u64, u64)> = .None
+        for p in 0..a.panes.len() {
+            for at in 0..a.panes[p].docs.len() {
+                let d: view Doc = a.panes[p].docs[at]
+                if next is .None && !a.in_use(p, at) && d.modified && !d.dropped { next = .Some((p, at)) }
+            }
+        }
+        let .Some((p, at)) = next else { return .Quit }
+        show_tab(mut a, p, at)
+    }
+    a.question = .Quit
+    .Redraw
+}
+
+/// Changes nobody wanted are wanted again, because the program goes on.
+priv fn stay(mut a: App) {
+    a.dropped = false
+    for p in 0..a.panes.len() { for at in 0..a.panes[p].docs.len() { a.panes[p].docs[at].dropped = false } }
+}
+
+/// Shows the file in use in a new pane too, to the right or below, and goes there.
+priv fn split(mut a: App, down: bool) {
+    if a.file.is_none() { a.note = "Open a file first"; return }
+    let area = Area {}
+    for one in lay_out(a.panes, a.room, a.pane) { if one.0 == a.pane { area = one.1 } }
+    if if down { area.high < 2 * PANE_TALL } else { area.wide < 2 * PANE_WIDE + 1 } { a.note = "No room to split"; return }
+    forget_aid(mut a)
+    let new = Pane { docs: [twin_of(a)], below: down, tall: a.panes[a.pane].tall }
+    // To the right means after everything in this column.
+    let at = a.pane + 1
+    if !down {
+        while at < a.panes.len() && a.panes[at].below { at += 1 }
+        let head = a.pane
+        while a.panes[head].below { head -= 1 }
+        new.wide = a.panes[head].wide
+        new.tall = 1
+    }
+    swap_out(mut a)
+    a.panes.insert(at, move new) ?? ()
+    a.pane = at
+    swap_in(mut a)
+}
+
+/// Handles the keys for tabs and panes. Returns false for any other.
+priv fn on_pane_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let ctrl = key.mods == terminal.MOD_CTRL
+    let ctrl_shift = key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    let alt = key.mods == terminal.MOD_ALT
+    let shown = a.panes[a.pane].at
+    let tabs = a.panes[a.pane].docs.len()
+    if ctrl && key.code == 'w' { close_tab(mut a); return true }
+    if (ctrl_shift && key.code == 't') || (key.code == 'T' && (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_ALT) || (key.code == 't' && key.mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)) { reopen(mut a); return true }
+    if ctrl && key.code == '\\' { split(mut a, false); return true }
+    if alt && key.code == '-' { split(mut a, true); return true }
+    if ctrl && key.code == terminal.KEY_PAGE_DOWN { let pane = a.pane; show_tab(mut a, pane, (shown + 1) % tabs); return true }
+    if ctrl && key.code == terminal.KEY_PAGE_UP { let pane = a.pane; show_tab(mut a, pane, (shown + tabs - 1) % tabs); return true }
+    if (ctrl || ctrl_shift) && key.code == terminal.KEY_TAB {
+        // The one used last before this.
+        let last: Option<u64> = .None
+        for i in 0..tabs {
+            if i != shown && (last is .None || a.panes[a.pane].docs[i].used > a.panes[a.pane].docs[last ?? 0].used) { last = .Some(i) }
+        }
+        if last is .Some(i) { let pane = a.pane; show_tab(mut a, pane, i) }
+        return true
+    }
+    if (alt || ctrl) && key.code >= '1' && key.code <= '9' {
+        let n = (key.code - '1').to_u64()
+        let pane = if alt { a.pane } else { n }
+        if pane >= a.panes.len() || (alt && n >= tabs) { a.note = if alt { "No tab ${n + 1}" } else { "No pane ${n + 1}" }; return true }
+        let at = if alt { n } else { a.panes[pane].at }
+        show_tab(mut a, pane, at)
+        return true
+    }
+    if key.code == terminal.KEY_F1 + 5 && (key.mods & ~terminal.MOD_SHIFT) == 0 {
+        let count = a.panes.len()
+        if count == 1 { a.note = "Only one pane. Ctrl-\\ splits it"; return true }
+        let pane = (a.pane + (if key.mods == 0 { 1 } else { count - 1 })) % count
+        let at = a.panes[pane].at
+        show_tab(mut a, pane, at)
+        return true
+    }
+    false
+}
+
+/// Cells `x..x + wide` by `y..y + high` of the screen.
+@derive(std.Eq, std.Show, Copy)
+pub struct Area { pub x: u64 = 0, pub y: u64 = 0, pub wide: u64 = 0, pub high: u64 = 0 }
+
+pub fn Area.has(r: Area, x: u64, y: u64) -> bool { x >= r.x && x < r.x + r.wide && y >= r.y && y < r.y + r.high }
+
+/// Splits `whole` in the proportions of `parts`.
+priv fn share_out(whole: u64, parts: Vec<u64>) -> Vec<u64> {
+    let sum = 0u64
+    for p in parts { sum += p }
+    let out: Vec<u64> = []
+    let before = 0u64
+    let given = 0u64
+    for p in parts {
+        before += p
+        let end = whole * before / std.num.max<u64>(sum, 1)
+        out.push(end - given)
+        given = end
+    }
+    out
+}
+
+/// Where each pane goes in `room`, with one column of cells between those side by side. If they don't all
+/// fit, `active` gets all of it.
+priv fn lay_out(panes: Vec<Pane>, room: Area, active: u64) -> Vec<(u64, Area)> {
+    let heads: Vec<u64> = []
+    for p in 0..panes.len() { if !panes[p].below || p == 0 { heads.push(p) } }
+    let gaps = heads.len() - 1
+    let all: Vec<(u64, Area)> = [(active, room)]
+    if room.wide < gaps { return all }
+    let widths = share_out(room.wide - gaps, [panes[h].wide for h in heads])
+    let out: Vec<(u64, Area)> = []
+    let x = room.x
+    for i in 0..heads.len() {
+        let end = if i + 1 < heads.len() { heads[i + 1] } else { panes.len() }
+        let heights = share_out(room.high, [panes[p].tall for p in heads[i]..end])
+        let y = room.y
+        for p in heads[i]..end {
+            let area = Area { x, y, wide: widths[i], high: heights[p - heads[i]] }
+            if panes.len() > 1 && (area.wide < PANE_WIDE || area.high < PANE_TALL) { return all }
+            out.push((p, area))
+            y += area.high
+        }
+        x += widths[i] + 1
+    }
+    out
+}
+
+/// Moves the left edge of the column that `pane` begins, or its upper edge, to the cell `to`.
+priv fn move_edge(mut a: App, pane: u64, to: u64, upper: bool) {
+    let areas = lay_out(a.panes, a.room, a.pane)
+    if areas.len() != a.panes.len() || pane == 0 { return }
+    // Counted in cells from now on.
+    for one in areas { if upper { a.panes[one.0].tall = one.1.high } else { a.panes[one.0].wide = one.1.wide } }
+    let other = pane - 1
+    if !upper { while a.panes[other].below { other -= 1 } }
+    let (first, second) = (areas[other].1, areas[pane].1)
+    if upper {
+        let both = first.high + second.high
+        let high = std.num.min<u64>(std.num.max<u64>(to.saturating_sub(first.y), PANE_TALL), both - PANE_TALL)
+        a.panes[other].tall = high
+        a.panes[pane].tall = both - high
+    } else {
+        let both = first.wide + second.wide
+        let wide = std.num.min<u64>(std.num.max<u64>(to.saturating_sub(first.x), PANE_WIDE), both - PANE_WIDE)
+        a.panes[other].wide = wide
+        a.panes[pane].wide = both - wide
+    }
+}
+
+/// Whether the panes have a row with their tabs. A single file needs none.
+pub fn App.shows_tabs(a: App) -> bool { a.panes.len() > 1 || a.panes[0].docs.len() > 1 }
+
+/// What a tab says: the file's name, with its folder if another tab has the same one.
+priv fn tab_names(a: App, pane: u64) -> Vec<str> {
+    let paths = [a.path_of(pane, at) for at in 0..a.panes[pane].docs.len()]
+    let names = [std.path.file_name(p) ?? p.clone() for p in paths]
+    let out: Vec<str> = []
+    for i in 0..paths.len() {
+        let same = 0u64
+        for n in names { if n == names[i] { same += 1 } }
+        let folder = std.path.file_name(std.path.parent(paths[i]) ?? "") ?? ""
+        let name = if same > 1 && folder != "" { "$folder/${names[i]}" } else { names[i].clone() }
+        out.push(std.text.from_utf8_lossy(clean_name(name)))
+    }
+    out
+}
+
+/// A name on disk can hold any character, also some that would move the ones after it.
+priv fn clean_name(name: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    terminal.push_sanitized(mut out, name, true)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Draws the panes in `room`, which starts at the left edge of `v`'s row.
+priv fn draw_panes(mut v: tui.View<Msg>, mut a: App, room: Area) {
+    a.room = room
+    let tabs = a.shows_tabs()
+    let areas = lay_out(a.panes, room, a.pane)
+    let i = 0u64
+    while i < areas.len() {
+        let end = i + 1
+        while end < areas.len() && areas[end].1.x == areas[i].1.x { end += 1 }
+        if i > 0 {
+            let edge = Area { x: areas[i].1.x - 1, y: room.y, wide: 1, high: room.high }
+            a.spots.push(Spot { area: edge, what: .Edge { pane: areas[i].0, upper: false } })
+            let colour = stafr.palette_for<Msg>(v).gutter
+            v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v => for _y in 0..room.high { v.text("│", tui.TextOptions { foreground: colour }) } }
+        }
+        let (from, to) = (i, end)
+        v.col(tui.Box { width: tui.Sizing.fixed(areas[i].1.wide.to_u16()), height: .Fill }) { v =>
+            for k in from..to {
+                let (pane, area) = areas[k]
+                let text = if tabs { Area { y: area.y + 1, high: area.high - std.num.min<u64>(area.high, 1), ..area } } else { area }
+                if tabs { draw_tabs(mut v, mut a, pane, area) }
+                a.spots.push(Spot { area: text, what: .Text { pane } })
+                if pane == a.pane {
+                    a.text_area = text
+                    // The one in use always has the same key, so that it keeps the focus.
+                    stafr.editor(mut v, "code", mut a.editor, text.wide, text.high)
+                } else {
+                    let at = a.panes[pane].at
+                    stafr.editor(mut v, "pane", mut a.panes[pane].docs[at].editor, text.wide, text.high, .None, false)
+                }
+            }
+        }
+        i = end
+    }
+}
+
+/// Draws the row of tabs in the first row of `area`, moved along so that the one that shows is there.
+priv fn draw_tabs(mut v: tui.View<Msg>, mut a: App, pane: u64, area: Area) {
+    let palette = stafr.palette_for<Msg>(v)
+    let names = tab_names(a, pane)
+    let at = a.panes[pane].at
+    // A space, the name, another one, the sign to close it and one more.
+    let widths = [cells(n) + 4 for n in names]
+    let first = std.num.min<u64>(a.panes[pane].first, at)
+    loop {
+        let taken = 0u64
+        for i in first..at + 1 { taken += widths[i] }
+        if taken <= area.wide || first == at { break }
+        first += 1
+    }
+    a.panes[pane].first = first
+    a.spots.push(Spot { area: Area { high: 1, ..area }, what: .Bar { pane } })
+    let raised = v.theme().raised
+    v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1), background: raised, clip: true }) { v =>
+        let x = area.x
+        for i in first..names.len() {
+            let left = area.x + area.wide - x
+            if left == 0 { break }
+            let wide = std.num.min<u64>(widths[i], left)
+            let modified = if a.in_use(pane, i) { a.modified() } else { a.panes[pane].docs[i].modified }
+            let shows = i == at
+            let used = shows && pane == a.pane && !a.tree.focused
+            a.spots.push(Spot { area: Area { x, y: area.y, wide, high: 1 }, what: .Tab { pane, at: i } })
+            if wide == widths[i] { a.spots.push(Spot { area: Area { x: x + wide - 3, y: area.y, wide: 3, high: 1 }, what: .Close { pane, at: i } }) }
+            v.text(" ${names[i]} ${if modified { "●" } else { "×" }} ", tui.TextOptions {
+                width: tui.Sizing.fixed(wide.to_u16()),
+                bold: shows,
+                foreground: if shows { tui.Color.default() } else { palette.gutter },
+                background: if used { palette.selection } else if shows { palette.current_line } else { raised },
+            })
+            x += wide
+        }
+    }
+}
+
+/// The file in use without its folder.
+priv fn short_name(a: App) -> str { std.path.file_name(a.file.path) ?? a.file.path.clone() }

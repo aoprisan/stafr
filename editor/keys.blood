@@ -13,11 +13,14 @@ priv fn usual(key: tui.KeyEvent) -> tui.KeyEvent {
         let plain = match out.code { '{' => '[', '}' => ']', '|' => '\\', _ => out.code }
         if plain != out.code { out.code = plain; out.mods |= terminal.MOD_SHIFT }
     }
-    // Ctrl-W, but not Ctrl-H: many terminals send that for one of these.
-    if out.code == terminal.KEY_BACKSPACE && (out.mods == terminal.MOD_CTRL || out.mods == terminal.MOD_ALT) {
-        out = tui.KeyEvent { code: 'w', mods: terminal.MOD_CTRL, kind: out.kind }
-    }
     out
+}
+
+/// A key for a text. Ctrl-Backspace and Alt-Backspace delete a word, as Ctrl-W does there. Not Ctrl-H,
+/// which many terminals send for one of these.
+priv fn for_text(key: tui.KeyEvent) -> tui.KeyEvent {
+    let word = key.code == terminal.KEY_BACKSPACE && (key.mods == terminal.MOD_CTRL || key.mods == terminal.MOD_ALT)
+    if word { tui.KeyEvent { code: 'w', mods: terminal.MOD_CTRL, kind: key.kind } } else { key }
 }
 
 /// Cmd does what Ctrl does, apart from the keys that move or delete on a Mac.

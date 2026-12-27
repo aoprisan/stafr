@@ -33,6 +33,11 @@ pub struct Editor<H> {
     /// First visible row and cell.
     priv top: u64 = 0
     priv left: u64 = 0
+    /// Scrolled with the mouse, so drawing doesn't bring the caret into view until it moves.
+    priv away: bool = false
+    /// What the mouse took first, and what a drag adds.
+    priv grabbed: Range = Range { start: 0, end: 0 }
+    priv unit: Unit = .Character
     /// Rows shown by the last draw, for Page Up and Page Down.
     priv page: u64 = 1
     priv method: ui.tokens.WidthMethod = .Unicode
@@ -107,6 +112,7 @@ pub fn Editor.select_all<H: Highlighter>(mut e: Editor<H>) { e.select(0, e.text.
 /// stays at the same text, or if that is gone, at the same line and column.
 pub fn Editor.set_text<H: Highlighter>(mut e: Editor<H>, text: str) {
     if text == e.text { return }
+    let away = e.away
     let caret = e.caret()
     let (line, column) = e.position()
     let c = change_between(e.text, text)
@@ -123,6 +129,8 @@ pub fn Editor.set_text<H: Highlighter>(mut e: Editor<H>, text: str) {
     } else {
         e.goto_line(line, column)
     }
+    // Someone may be reading another part of it.
+    e.away = away
 }
 
 /// Puts `text` in place of the selection, or at the caret, as one undo step.
@@ -156,6 +164,7 @@ priv fn refresh<H: Highlighter>(mut e: Editor<H>, undoing: bool = false) {
     let rev = e.input.rev()
     let edit = e.input.take_last_edit()
     let text = e.input.text()
+    e.away = false
     let change = if rev == e.rev + 1 && edit is .Some(last) {
         Change { at: last.delta.at, deleted: last.delta.deleted_len, inserted: last.delta.inserted_len }
     } else {
@@ -167,6 +176,7 @@ priv fn refresh<H: Highlighter>(mut e: Editor<H>, undoing: bool = false) {
     e.text = move text
     e.rev = rev
     e.anchor = .None
+    e.grabbed = Range { start: e.caret(), end: e.caret() }
     index_lines(e.text, mut e.starts)
     find_all(e.text, e.query, mut e.matches)
 }
@@ -186,6 +196,7 @@ pub fn Editor.goto_line<H: Highlighter>(mut e: Editor<H>, line: u64, column: u64
 /// `TextInputState` has no caret setter, so this presses arrow keys. See docs/UPSTREAM.md, item 1.
 priv fn Editor.move_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
     e.steps.last = .Other
+    e.away = false
     let want = std.num.min<u64>(at, e.text.len())
     let row = caret_row(e)
     let target = row_of(e.starts, want)
@@ -206,6 +217,7 @@ priv fn Editor.press<H: Highlighter>(mut e: Editor<H>, code: u32) {
 /// Handles a key. Returns false if the editor has no use for it.
 pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) -> bool {
     if key.kind == terminal.KEY_RELEASE { return false }
+    e.away = false
     let before = (e.input.rev(), e.caret(), e.anchor)
     let selected = e.selection()
     if key.mods == terminal.MOD_ALT && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {

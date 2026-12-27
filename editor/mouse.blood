@@ -1,0 +1,170 @@
+/// Clicks, drags and the wheel. Drawing notes what is where, in `App.spots`.
+namespace editor
+
+/// What a part of the screen is.
+@derive(std.Eq, Copy)
+pub enum Target {
+    Text { pane: u64 }
+    /// The row of tabs, and in it a tab and the sign that closes it.
+    Bar { pane: u64 }
+    Tab { pane: u64, at: u64 }
+    Close { pane: u64, at: u64 }
+    /// The left edge of a column, which the first of its panes stands for, or the upper edge of a pane.
+    Edge { pane: u64, upper: bool }
+    Tree
+    TreeEdge
+    /// The list above the prompt.
+    List
+}
+
+@derive(Copy)
+pub struct Spot { pub area: Area, pub what: Target }
+
+/// The mouse between events.
+pub struct Mouse {
+    /// The time of the event, which the program sets, for telling two clicks from a double one.
+    pub now: u64 = 0
+    priv last: u64 = 0
+    priv place: (u64, u64)
+    priv clicks: u64 = 0
+    /// What is being dragged.
+    priv held: Option<Target> = .None
+}
+
+priv fn no_mouse() -> Mouse { Mouse { place: (0, 0) } }
+
+/// The most time between the clicks of a double one.
+const CLICK_NS: u64 = 400_000_000
+
+/// Lines for one step of the wheel.
+const WHEEL_ROWS: i64 = 3
+const WHEEL_CELLS: i64 = 6
+
+/// What is at a cell. What was drawn last covers the rest.
+priv fn App.target_at(a: App, x: u64, y: u64) -> Option<Spot> {
+    let found: Option<Spot> = .None
+    for s in a.spots { if s.area.has(x, y) { found = .Some(s) } }
+    found
+}
+
+priv fn on_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64, mods: u8) -> tui.Action needs { std.sys.Fs } {
+    if kind == terminal.MOUSE_RELEASE { a.mouse.held = .None; return .None }
+    if kind == terminal.MOUSE_DRAG { return on_drag(mut a, x, y) }
+    // A question waits for its answer.
+    if !(a.question is .None) { return .None }
+    if kind >= terminal.MOUSE_SCROLL_UP && kind <= terminal.MOUSE_SCROLL_RIGHT { return on_wheel(mut a, kind, x, y, mods) }
+    if kind != terminal.MOUSE_PRESS || button > 1 { return .None }
+    a.mouse.held = .None
+    let .Some(spot) = a.target_at(x, y) else { return .None }
+    a.note = ""
+    if button == 1 {
+        // The middle button only closes tabs.
+        let (pane, at) = match spot.what { .Tab { pane, at } => (pane, at), .Close { pane, at } => (pane, at), _ => return .Redraw }
+        press_close(mut a, pane, at)
+        return .Redraw
+    }
+    let again = a.mouse.place == (x, y) && a.mouse.now.saturating_sub(a.mouse.last) < CLICK_NS && a.mouse.clicks < 3
+    a.mouse.clicks = if again { a.mouse.clicks + 1 } else { 1 }
+    a.mouse.place = (x, y)
+    a.mouse.last = a.mouse.now
+    if spot.what is .List { press_list(mut a, y - spot.area.y); return .Redraw }
+    // Anywhere else puts the prompt away.
+    if !(a.prompt is .None) { a.close_prompt() }
+    match spot.what {
+        .Text { pane } => press_text(mut a, pane, spot.area, x, y, mods),
+        .Tab { pane, at } => show_tab(mut a, pane, at),
+        .Close { pane, at } => press_close(mut a, pane, at),
+        .Bar { pane } => {
+            let at = a.panes[pane].at
+            show_tab(mut a, pane, at)
+            if a.panes[pane].below { a.mouse.held = .Some(.Edge { pane, upper: true }) }
+        },
+        .Edge { .. } | .TreeEdge => { a.mouse.held = .Some(spot.what) },
+        .Tree => press_tree(mut a, y - spot.area.y),
+        .List => {},
+    }
+    .Redraw
+}
+
+priv fn press_close(mut a: App, pane: u64, at: u64) needs { std.sys.Fs } {
+    if !(a.prompt is .None) { a.close_prompt() }
+    show_tab(mut a, pane, at)
+    close_tab(mut a)
+}
+
+priv fn press_text(mut a: App, pane: u64, area: Area, x: u64, y: u64, mods: u8) needs { std.sys.Fs } {
+    let at = a.panes[pane].at
+    show_tab(mut a, pane, at)
+    forget_aid(mut a)
+    a.text_area = area
+    a.editor.press_at(x - area.x, y - area.y, a.mouse.clicks, (mods & terminal.MOD_SHIFT) != 0)
+    // Some terminals keep one of these for themselves.
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0 { ask_by_key(mut a, .Declaration); return }
+    a.mouse.held = .Some(.Text { pane })
+}
+
+/// Opens what is in a row of the tree, or closes a folder.
+priv fn press_tree(mut a: App, row: u64) needs { std.sys.Fs } {
+    forget_aid(mut a)
+    a.tree.focused = true
+    // The name of the project is in the first row.
+    if row == 0 || a.tree.top + row - 1 >= a.tree.rows.len() { return }
+    a.tree.chosen = a.tree.top + row - 1
+    let _ = on_plain_key(mut a, terminal.KEY_ENTER)
+}
+
+priv fn press_list(mut a: App, row: u64) needs { std.sys.Fs } {
+    if a.picker.top + row >= a.picker.shown.len() { return }
+    a.picker.chosen = a.picker.top + row
+    let _ = on_picker_key(mut a, tui.KeyEvent { code: terminal.KEY_ENTER })
+}
+
+priv fn on_drag(mut a: App, x: u64, y: u64) -> tui.Action {
+    let .Some(held) = a.mouse.held else { return .None }
+    match held {
+        .Text { .. } => {
+            let area = a.text_area
+            let row = if y < area.y { -1i64 } else { (y - area.y).to_i64() }
+            a.editor.drag_to(x.saturating_sub(area.x), row)
+        },
+        .Edge { pane, upper } => move_edge(mut a, pane, if upper { y } else { x }, upper),
+        .TreeEdge => { a.tree.wide = .Some(x + 1) },
+        _ => return .None,
+    }
+    .Redraw
+}
+
+/// Scrolls what is under the pointer, whether or not it has the keys.
+priv fn on_wheel(mut a: App, kind: u8, x: u64, y: u64, mods: u8) -> tui.Action {
+    let .Some(spot) = a.target_at(x, y) else { return .None }
+    let back = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_LEFT
+    let sideways = kind >= terminal.MOUSE_SCROLL_LEFT || (mods & terminal.MOD_SHIFT) != 0
+    match spot.what {
+        .Text { pane } => {
+            if pane == a.pane {
+                forget_aid(mut a)
+                turn(mut a.editor, back, sideways)
+                if a.mouse.held is .Some(.Text { .. }) && !sideways {
+                    // The selection goes on to what is under the pointer once it is drawn.
+                    let area = a.text_area
+                    a.editor.drag_to(x.saturating_sub(area.x), if back { -1i64 } else { area.high.to_i64() })
+                }
+            } else {
+                let at = a.panes[pane].at
+                turn(mut a.panes[pane].docs[at].editor, back, sideways)
+            }
+        },
+        .Tree | .TreeEdge => { if !sideways { turn_tree(mut a.tree, WHEEL_ROWS.to_u64(), !back) } },
+        .List => { if !sideways { step_list(mut a.picker, WHEEL_ROWS.to_u64(), !back) } },
+        _ => return .None,
+    }
+    .Redraw
+}
+
+priv fn turn(mut e: stafr.Editor<Colours>, back: bool, sideways: bool) {
+    if sideways {
+        e.scroll_sideways(if back { -WHEEL_CELLS } else { WHEEL_CELLS })
+    } else {
+        e.scroll(if back { -WHEEL_ROWS } else { WHEEL_ROWS })
+    }
+}

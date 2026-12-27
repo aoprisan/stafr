@@ -90,9 +90,9 @@ priv fn line_breaks(text: str) -> u64 {
 }
 
 /// Opens every fold that hides the caret.
-priv fn reveal_caret<H: Highlighter>(mut e: Editor<H>) {
-    if e.folds.len() == 0 { return }
-    let row = caret_row(e)
+priv fn reveal_caret<H: Highlighter>(mut e: Editor<H>) { if e.folds.len() > 0 { reveal_row(mut e, caret_row(e)) } }
+
+priv fn reveal_row<H: Highlighter>(mut e: Editor<H>, row: u64) {
     if fold_over(e.folds, row) is .None { return }
     let kept: Vec<Fold> = []
     for f in e.folds { if !hides(f, row) { kept.push(f) } }
@@ -114,6 +114,7 @@ priv fn fold_rows<H: Highlighter>(mut e: Editor<H>, f: Fold) {
 priv fn leave_folds<H: Highlighter>(mut e: Editor<H>) {
     if e.anchor is .Some(a) && fold_over(e.folds, row_of(e.starts, a)) is .Some(_) { e.anchor = .None }
     if fold_over(e.folds, caret_row(e)) is .Some(over) { e.goto(caret_end(e, over.head)) }
+    e.grabbed = Range { start: e.caret(), end: e.caret() }
 }
 
 /// Hides the lines after `first` up to `last`, counted from 1. Line `first` stays and shows how many

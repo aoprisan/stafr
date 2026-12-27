@@ -7,13 +7,17 @@ pub enum Question {
     None
     /// Quit with unsaved changes?
     Quit
-    /// Overwrite a file that changed on disk? Then maybe quit.
-    Overwrite { then_quit: bool }
-    /// Open another file with unsaved changes in this one?
-    Leave
+    /// Overwrite a file that changed on disk?
+    Overwrite { then: After }
+    /// Close the tab with unsaved changes?
+    Close
     /// Bring back unsaved text that an earlier run left?
     Restore
 }
+
+/// What to do once the file is saved.
+@derive(std.Eq, Copy)
+pub enum After { Stay, Quit, Close }
 
 /// What is being typed in the status bar.
 @derive(std.Eq, Copy)
@@ -36,8 +40,25 @@ pub enum Prompt {
     Rename
 }
 
+/// The program. What it says of a file is about the one in use. For the others, see panes.blood.
 pub struct App {
     pub file: File
+    pub panes: Vec<Pane>
+    /// The pane in use.
+    pub pane: u64 = 0
+    /// Counts the changes from one file to another, to know which was used last.
+    priv uses: u64 = 0
+    /// Files that were closed, for opening them again.
+    priv closed: Vec<Place> = []
+    /// Paths of closed files whose copies aren't needed any more.
+    priv gone: Vec<str> = []
+    /// Whether quitting may lose the changes.
+    priv dropped: bool = false
+    /// Where the panes were last drawn, and the text in use among them.
+    priv room: Area = Area {}
+    priv text_area: Area = Area {}
+    pub spots: Vec<Spot> = []
+    pub mouse: Mouse = no_mouse()
     /// The full path of the folder that was opened, if any.
     pub project: Option<str> = .None
     pub picker: Picker = Picker {}
@@ -71,12 +92,12 @@ pub struct App {
     pub lookup: Option<Lookup> = .None
     /// The newest check. Results of older ones are ignored.
     priv last_check: u64 = 0
-    /// The folder that the newest check ran in.
+    /// The folder that the newest check runs in, or "" if none does.
+    priv checking: str = ""
+    /// The folder that this file was checked in.
     priv check_root: str = ""
     /// The first error in another file, with its full path.
     priv elsewhere: Option<Place> = .None
-    /// Where to go once the question about unsaved changes is answered.
-    priv target: Option<Place> = .None
     /// The folder for copies of unsaved text, or "" to keep none. See keep.blood.
     pub keep_in: str = ""
     /// Unsaved text of this file from an earlier run.
@@ -90,7 +111,7 @@ pub struct App {
 pub fn App.new(move file: File, move text: str) -> App {
     let note = if file.is_new() { "New file" } else { "" }
     let language = file.language()
-    App { file: move file, editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
+    App { file: move file, panes: one_pane(), editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
 }
 
 pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
@@ -101,15 +122,26 @@ pub fn App.look_for_copy(mut a: App) needs { std.sys.Fs } {
     if a.found is .Some(_) { a.question = .Restore }
 }
 
-/// What to keep now, if that has changed since the last call.
-pub fn App.to_keep(mut a: App) -> Option<Keep> {
-    if a.keep_in == "" { return .None }
+/// What to keep now, where that has changed since the last call.
+pub fn App.to_keep(mut a: App) -> Vec<Keep> {
+    let out: Vec<Keep> = []
+    for path in a.gone { out.push(.Gone { path: path.clone() }) }
+    a.gone.clear()
+    if a.keep_in == "" { return out }
     let now: Option<(str, u64)> = if a.modified() { .Some((a.file.path.clone(), a.editor.revision())) } else { .None }
-    if now == a.kept { return .None }
+    if now == a.kept { return out }
     a.kept = now
-    if a.kept is .None { return .Some(.Nothing) }
-    .Some(.Text { path: a.file.path.clone(), text: a.editor.text().to_owned() })
+    // There is one copy for the file, not one for each pane. They count their changes apart.
+    for p in 0..a.panes.len() {
+        if p != a.pane && a.tab_with(p, a.file.path) is .Some(at) { a.panes[p].docs[at].kept = kept_as(a, a.panes[p].docs[at].editor.revision()) }
+    }
+    let path = a.file.path.clone()
+    out.push(if a.kept is .None { Keep.Gone { path } } else { Keep.Text { path, text: a.editor.text().to_owned() } })
+    out
 }
+
+/// What `kept` is for the file in use, in an editor at revision `rev`.
+priv fn kept_as(a: App, rev: u64) -> Option<(str, u64)> { if a.kept is .Some((path, _)) { .Some((path.clone(), rev)) } else { .None } }
 
 /// Unsaved text from an earlier run is saved by now, or not wanted.
 priv fn forget_found(mut a: App) needs { std.sys.Fs } { if a.found.take() is .Some(f) { f.remove() } }
@@ -119,8 +151,11 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
     match event {
         .Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return .Redraw }
-            a.on_key(usual(tui.KeyEvent { code, mods, kind }))
+            let action = a.on_key(usual(tui.KeyEvent { code, mods, kind }))
+            mirror(mut a)
+            action
         },
+        .Mouse { kind, button, col, row, mods, .. } => on_mouse(mut a, kind, button, col.to_u64(), row.to_u64(), mods),
         .Paste { span } => {
             if a.question is .None {
                 a.note = ""
@@ -128,6 +163,7 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
                 if a.tree.focused && a.prompt is .None { pick_from_project(mut a) }
                 let from = span.off.to_u64()
                 a.paste(rx[from..from + span.len.to_u64()])
+                mirror(mut a)
             }
             .Redraw
         },
@@ -139,7 +175,7 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if !(a.question is .None) { return a.answer(key) }
     a.note = ""
     let (rev, caret) = (a.editor.revision(), a.editor.caret())
-    let done = a.prompt is .None && (on_tree_toggle(mut a, key) || if a.tree.focused { on_tree_key(mut a, key) } else { on_aid_key(mut a, key) })
+    let done = a.prompt is .None && (on_tree_toggle(mut a, key) || on_pane_key(mut a, key) || if a.tree.focused { on_tree_key(mut a, key) } else { on_aid_key(mut a, key) })
     let action = if done { tui.Action.Redraw } else { a.on_other_key(key) }
     follow_key(mut a, key, rev, caret)
     action
@@ -157,12 +193,8 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         if !leaves { a.on_prompt_key(key); return .Redraw }
         a.close_prompt()
     }
-    if ctrl && key.code == 's' { return a.save(false, false) }
-    if ctrl && key.code == 'q' {
-        if !a.modified() { return .Quit }
-        a.question = .Quit
-        return .Redraw
-    }
+    if ctrl && key.code == 's' { return a.save(false, .Stay) }
+    if ctrl && key.code == 'q' { return quit(mut a) }
     if key.mods == terminal.MOD_ALT && key.code == 'l' { a.reload(); return .Redraw }
     if on_line_key(mut a, key) { return .Redraw }
     let next = terminal.KEY_F1 + 7
@@ -227,7 +259,7 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         if !a.editor.toggle_lines() { a.note = "Nothing to hide here" }
         return .Redraw
     }
-    if (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_CTRL && key.code == '\\' {
+    if (ctrl_shift && key.code == '\\') || (only_alt && key.code == 'm') {
         if !a.editor.goto_bracket() { a.note = "No matching bracket" }
         return .Redraw
     }
@@ -247,7 +279,7 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         a.entry = tui.TextInputState.single_line()
         return .Redraw
     }
-    let _ = a.editor.handle_key(key)
+    let _ = a.editor.handle_key(for_text(key))
     .Redraw
 }
 
@@ -343,10 +375,10 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
             a.note = "Type a line number, such as 12 or 12:5"
         }
     } else if a.in_with {
-        let _ = a.with.handle_key(key)
+        let _ = a.with.handle_key(for_text(key))
     } else {
         let before = a.entry.rev()
-        let _ = a.entry.handle_key(key)
+        let _ = a.entry.handle_key(for_text(key))
         if a.entry.rev() != before { a.find() }
     }
 }
@@ -365,7 +397,7 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
         // The text stays where it is, for the next time.
         if a.question is .Restore { a.found = .None }
         a.question = .None
-        a.target = .None
+        stay(mut a)
         return .Redraw
     }
     let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
@@ -375,8 +407,8 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if !yes && !no && !load { return .Redraw }
     let asked = a.question
     a.question = .None
-    // Only a yes, or a no to saving, still leads to another file.
-    if load || (no && asked is .Overwrite { .. }) { a.target = .None }
+    // Then the changes stay, and so does the program.
+    if load || (no && asked is .Overwrite { .. }) { stay(mut a) }
     if load { a.reload(); return .Redraw }
     match asked {
         .Restore => {
@@ -391,40 +423,43 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
             .Redraw
         },
         .Quit => {
-            if yes { return a.save(false, true) }
+            if yes { return a.save(false, .Quit) }
             forget_found(mut a)
-            .Quit
+            a.dropped = true
+            mirror(mut a)
+            quit(mut a)
         },
-        .Overwrite { then_quit } => if yes { a.save(true, then_quit) } else { .Redraw },
-        .Leave => {
-            if yes { return a.save(false, false) }
+        .Overwrite { then } => if yes { a.save(true, then) } else { .Redraw },
+        .Close => {
+            if yes { return a.save(false, .Close) }
             forget_found(mut a)
-            if a.target.take() is .Some(to) { open_place(mut a, to) }
+            drop_tab(mut a)
             .Redraw
         },
         .None => .Redraw,
     }
 }
 
-priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action needs { std.sys.Fs } {
+priv fn App.save(mut a: App, overwrite: bool, then: After) -> tui.Action needs { std.sys.Fs } {
     match a.file.save(a.editor.text(), overwrite) {
         .Done => {
             a.saved = a.editor.text().to_owned()
             forget_found(mut a)
             a.note = "Saved"
-            if then_quit { return .Quit }
             // It may be new. The tree keeps the keys if it has them.
             follow_file(mut a)
-            if a.target.take() is .Some(to) { open_place(mut a, to); return .Redraw }
+            mirror(mut a)
+            if then is .Quit { return quit(mut a) }
             want_check(mut a)
+            if then is .Close { drop_tab(mut a) }
             .Redraw
         },
         .ChangedOnDisk => {
-            a.question = .Overwrite { then_quit }
+            a.question = .Overwrite { then }
             .Redraw
         },
         .Failed { why } => {
-            a.target = .None
+            stay(mut a)
             a.note = "Not saved: $why"
             .Redraw
         },
@@ -449,15 +484,16 @@ priv fn App.reload(mut a: App) needs { std.sys.Fs } {
 
 /// Asks for a check of the file on disk.
 priv fn want_check(mut a: App) needs { std.sys.Fs } {
-    // Also when there is nothing to check, so a result for another file comes too late.
-    a.last_check += 1
     a.aid.stale = true
     a.check_state = ""
     a.elsewhere = .None
     if !a.file.path.ends_with(".blood") { return }
-    a.request = request_for(a.file.path, a.last_check)
-    if a.request is .Some(r) { a.check_root = r.root.clone() }
-    a.check_state = if a.request is .Some(_) { "Checking" } else { "Not checked: no Blood project" }
+    let .Some(r) = request_for(a.file.path, a.last_check + 1) else { a.check_state = "Not checked: no Blood project"; return }
+    a.last_check = r.id
+    a.check_root = r.root.clone()
+    a.checking = r.root.clone()
+    a.request = .Some(r)
+    a.check_state = "Checking"
 }
 
 /// Takes a message from another thread.
@@ -465,20 +501,37 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
     match move msg {
         .CheckDone { id, outcome } => {
             if id != a.last_check { return .None }
-            match move outcome {
-                .Checked { here, elsewhere, first } => {
-                    // The check read the saved text. The editor may have moved on.
-                    a.editor.set_problems(a.saved, here)
-                    a.check_state = summary(here.len(), elsewhere)
-                    a.elsewhere = if first is .Some(p) { .Some(Place { path: std.path.join(a.check_root, p.path), line: p.line, column: p.column }) } else { .None }
-                },
-                .Failed { why } => { a.check_state = "Check failed: $why" },
+            let root = std.mem.take(mut a.checking)
+            // It is about every open file of the project.
+            swap_out(mut a)
+            for p in 0..a.panes.len() {
+                for at in 0..a.panes[p].docs.len() { if root != "" && a.panes[p].docs[at].check_root == root { a.panes[p].docs[at].take_outcome(outcome) } }
             }
+            swap_in(mut a)
             .Redraw
         },
-        .Answered { id, answer } => { on_answer(mut a, id, move answer); .Redraw },
+        .Answered { id, answer } => { on_answer(mut a, id, move answer); mirror(mut a); .Redraw },
         .Found { id, found } => { on_found(mut a, id, move found); .Redraw },
         .NotKept { why } => { a.note = "No copy of unsaved text: $why"; .Redraw },
+    }
+}
+
+/// Shows what a check of the file's project found.
+priv fn Doc.take_outcome(mut d: Doc, outcome: Outcome) {
+    match outcome {
+        .Checked { found, unplaced } => {
+            let name = std.path.relative(d.check_root, d.file.path)
+            let here: Vec<stafr.Problem> = []
+            d.elsewhere = .None
+            for (path, problem) in found {
+                if path == name { here.push(problem.clone()); continue }
+                if d.elsewhere is .None { d.elsewhere = .Some(Place { path: std.path.join(d.check_root, path), line: problem.line, column: problem.column }) }
+            }
+            // The check read the saved text. The editor may have moved on.
+            d.editor.set_problems(d.saved, here)
+            d.check_state = summary(here.len(), found.len() - here.len() + unplaced)
+        },
+        .Failed { why } => { d.check_state = "Check failed: $why" },
     }
 }
 
@@ -498,6 +551,7 @@ const FILE_ROWS: u64 = 12
 pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
+    a.spots.clear()
     v.col(tui.Box.fill()) { v =>
         let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
         // The row for the replacement covers one of the rows above the status bar.
@@ -507,7 +561,7 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         let left = a.tree_beside(width)
         v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()) }) { v =>
             if left > 0 { v.spacer(tui.Sizing.fixed(left.to_u16()), .Fill) }
-            stafr.editor(mut v, "code", mut a.editor, width - left, rows)
+            draw_panes(mut v, mut a, Area { x: left, y: 0, wide: width - left, high: rows })
         }
         if covered > 0 { v.spacer(.Fill, tui.Sizing.fixed(1)) }
         if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
@@ -519,6 +573,8 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     if tree > 0 && above > 0 {
         let focused = a.tree.focused && a.prompt is .None && a.question is .None
         draw_tree(mut v, mut a.tree, a.file.path, focused, tree, above)
+        a.spots.push(Spot { area: Area { wide: tree, high: above }, what: .Tree })
+        if tree < width { a.spots.push(Spot { area: Area { x: tree - 1, y: 0, wide: 1, high: above }, what: .TreeEdge }) }
     }
     if a.question is .None && a.prompt is .None && !a.tree.focused {
         draw_aid(mut v, mut a, above)
@@ -536,6 +592,7 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
             offset_y: height.to_i16() - tall.to_i16(),
             backdrop: false,
         }) { v =>
+            if files > 0 { a.spots.push(Spot { area: Area { x: 0, y: height - tall.to_u64(), wide: width, high: files }, what: .List }) }
             if files > 0 { draw_files(mut v, mut a.picker, files) }
             draw_prompt(mut v, mut a)
         }
@@ -552,8 +609,8 @@ priv fn draw_message(mut v: tui.View<Msg>, message: str) {
 priv fn draw_status(mut v: tui.View<Msg>, a: App) {
     let ask = match a.question {
         .None => "",
-        .Quit => "Save changes before quitting? y: save, n: discard, Esc: cancel",
-        .Leave => "Save changes before opening another file? y: save, n: discard, Esc: cancel",
+        .Quit => "Save ${short_name(a)} before quitting? y: save, n: discard, Esc: cancel",
+        .Close => "Save ${short_name(a)} before closing it? y: save, n: discard, Esc: cancel",
         .Restore => "Found unsaved text of this file. y: bring it back, n: delete it, Esc: later",
         .Overwrite { .. } => "The file changed on disk. y: overwrite, r: load it, n: cancel",
     }

@@ -1,0 +1,131 @@
+/// Selecting and scrolling with the mouse. Places are cells of the widget as last drawn, from 0, with
+/// the gutter among them.
+namespace stafr
+
+/// What a drag adds: single characters, words or lines.
+@derive(std.Eq, Copy)
+priv enum Unit { Character, Word, Line }
+
+/// Whether `column` is in the gutter, where the line numbers are.
+pub fn Editor.in_gutter<H: Highlighter>(e: Editor<H>, column: u64) -> bool { column < gutter_width(e.starts.len()) }
+
+/// The byte shown at a cell, or the nearest one.
+pub fn Editor.byte_at<H: Highlighter>(e: Editor<H>, column: u64, row: u64) -> u64 {
+    if e.rows.len() == 0 { return e.caret() }
+    byte_in_row(e, column, e.rows[std.num.min<u64>(row, e.rows.len() - 1)])
+}
+
+priv fn byte_in_row<H: Highlighter>(e: Editor<H>, column: u64, row: u64) -> u64 {
+    // The text may have changed since it was drawn.
+    let r = std.num.min<u64>(row, e.starts.len() - 1)
+    let gutter = gutter_width(e.starts.len())
+    let cell = if column > gutter { e.left + column - gutter } else { 0 }
+    byte_at_cell(e.text, e.starts[r], caret_end(e, r), cell, e.method)
+}
+
+/// Handles a press of the button: places the caret, or selects the word (`clicks` is 2) or the line
+/// (3) there. In the gutter, one is enough for the line. With `extend`, the selection goes on to there.
+pub fn Editor.press_at<H: Highlighter>(mut e: Editor<H>, column: u64, row: u64, clicks: u64 = 1, extend: bool = false) {
+    let at = e.byte_at(column, row)
+    e.unit = if clicks > 2 || e.in_gutter(column) { .Line } else if clicks == 2 { .Word } else { .Character }
+    if extend {
+        let from = e.anchor ?? e.caret()
+        e.grabbed = Range { start: from, end: from }
+    } else {
+        e.grabbed = unit_at(e, at)
+    }
+    take_to(mut e, at)
+}
+
+/// Goes on with the selection that `press_at` began, up to another cell. Past the upper or lower edge,
+/// which is where `row` is negative or too large, it scrolls by a line.
+pub fn Editor.drag_to<H: Highlighter>(mut e: Editor<H>, column: u64, row: i64) {
+    if e.rows.len() == 0 { return }
+    let (first, last) = (e.rows[0], e.rows[e.rows.len() - 1])
+    let at = if row < 0 {
+        byte_in_row(e, column, row_above(e.folds, first) ?? first)
+    } else if row.to_u64() >= e.page {
+        byte_in_row(e, column, row_below(e.folds, last, e.starts.len()) ?? last)
+    } else {
+        e.byte_at(column, row.to_u64())
+    }
+    take_to(mut e, at)
+}
+
+/// Selects from what was pressed first to the unit at byte `at`.
+priv fn take_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
+    let (first, now) = (e.grabbed, unit_at(e, at))
+    let (from, to) = if now.start < first.start { (first.end, now.start) } else { (first.start, std.num.max<u64>(now.end, first.end)) }
+    // The caret is near `to` already, so this leaves out the way through `from` that `select` takes.
+    e.goto(to)
+    if from == to { return }
+    e.anchor = .Some(from)
+    // After the last line there is none to stand in, so the end of what is hidden there shows.
+    reveal_row(mut e, row_of(e.starts, from))
+}
+
+priv fn unit_at<H: Highlighter>(e: Editor<H>, at: u64) -> Range {
+    match e.unit {
+        .Character => Range { start: at, end: at },
+        .Word => word_around(e, at),
+        .Line => {
+            let row = row_of(e.starts, at)
+            Range { start: e.starts[row], end: after_row(e, fold_end(e.folds, row)) }
+        },
+    }
+}
+
+/// The word at `at`, or the run of spaces or of signs.
+priv fn word_around<H: Highlighter>(e: Editor<H>, at: u64) -> Range {
+    let row = row_of(e.starts, at)
+    let to = caret_end(e, row)
+    let start = e.starts[row]
+    let next = start
+    let last: Option<u64> = .None
+    while next < to {
+        let c = std.text.decode_char(e.text, next)
+        let sort: u64 = if in_word(c.c) { 1 } else if std.text.is_whitespace(c.c) { 0 } else { 2 }
+        // A click past the end of the line takes its last word.
+        if last != .Some(sort) {
+            if next > at { break }
+            start = next
+        }
+        last = .Some(sort)
+        next += c.len
+    }
+    Range { start, end: next }
+}
+
+/// Moves what is on the screen down by `rows` lines, or up by a negative number. The caret stays where
+/// it is, and may be out of sight until it moves.
+pub fn Editor.scroll<H: Highlighter>(mut e: Editor<H>, rows: i64) {
+    e.away = true
+    if e.top >= e.starts.len() { e.top = e.starts.len() - 1 }
+    if rows < 0 {
+        for _i in 0..(-rows).to_u64() { e.top = row_above(e.folds, e.top) ?? { break } }
+    } else {
+        // Drawing never leaves empty rows at the end.
+        for _i in 0..rows.to_u64() { e.top = row_below(e.folds, e.top, e.starts.len()) ?? { break } }
+    }
+}
+
+/// Moves what is on the screen sideways, as far as the longest line on it.
+pub fn Editor.scroll_sideways<H: Highlighter>(mut e: Editor<H>, cells: i64) {
+    e.away = true
+    if cells < 0 { e.left -= std.num.min<u64>(e.left, (-cells).to_u64()); return }
+    let widest = 0u64
+    for r in e.rows {
+        if r < e.starts.len() { widest = std.num.max<u64>(widest, cells_between(e.text, e.starts[r], line_end(e.text, e.starts, r), e.method)) }
+    }
+    e.left = std.num.max<u64>(e.left, std.num.min<u64>(e.left + cells.to_u64(), widest - std.num.min<u64>(widest, 1)))
+}
+
+/// Shows the same part of the text as `other`, an editor with the same text, and puts the caret there.
+pub fn Editor.look_like<H: Highlighter>(mut e: Editor<H>, other: Editor<H>) {
+    e.goto(other.caret())
+    e.folds = other.folds.clone()
+    e.spots = other.spots.clone()
+    e.top = other.top
+    e.left = other.left
+    e.away = other.away
+}

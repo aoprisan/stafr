@@ -77,7 +77,7 @@ test "a second Ctrl-F searches all files, also from the tree" {
     }
 }
 
-test "searches the text on the screen, and asks before leaving it" {
+test "searches the text on the screen, also in other tabs" {
     provide { std.sys.MemFs } {
         put_words()?
         let r = open_rig("/p/b.md")?
@@ -88,9 +88,12 @@ test "searches the text on the screen, and asks before leaving it" {
         r.send("\u{15}unu")
         r.seek()
         r.send("\r")
-        assert r.app.question is .Leave
-        r.send("y")
-        assert r.app.file.path == "/p/a.md" && disk("/p/b.md")?.starts_with("nou nimic\r\n")
+        assert r.app.file.path == "/p/a.md" && !disk("/p/b.md")?.starts_with("nou")
+        r.send("$CTRL_SHIFT_F\u{15}nou nimic")
+        r.seek()
+        assert r.app.picker.names == ["b.md:1"]
+        r.send("\r")
+        assert r.app.file.path == "/p/b.md" && r.app.modified()
     }
 }
 

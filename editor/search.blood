@@ -16,8 +16,8 @@ pub struct Lookup {
     /// The full path of the folder to search.
     pub root: str
     pub query: str
-    /// The full path of the open file and its text, if that isn't saved.
-    pub unsaved: Option<(str, str)> = .None
+    /// The full paths of open files and their texts, where those aren't saved.
+    pub unsaved: Vec<(str, str)> = []
     /// Whether files may have come and gone since the last one.
     pub reread: bool = false
 }
@@ -75,7 +75,7 @@ priv fn look_for(l: Lookup, files: Picker, stop: || -> bool) -> Option<Findings>
         if stop() { return .None }
         if out.lines.len() == MOST_FOUND { out.cut_short = true; break }
         let path = std.path.join(l.root, name)
-        if l.unsaved is .Some((open, text)) && open == path { look_in(mut out, l, name, text); continue }
+        if l.unsaved.find_index({ u => u.0 == path }) is .Some(i) { look_in(mut out, l, name, l.unsaved[i].1); continue }
         // A link leads to a file that is searched under its own name, or is not of this project.
         let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_SEARCHED) ?? { continue }
         let bytes = std.bytes.Bytes.into_vec(move raw)
@@ -133,7 +133,14 @@ pub fn App.look(mut a: App) {
     if query == "" { a.picker = Picker {}; a.lookup = .None; return }
     // One that was never handed over may have asked for the files to be listed.
     let reread = a.search.reread || (if a.lookup is .Some(old) { old.reread } else { false })
-    let unsaved: Option<(str, str)> = if a.modified() { .Some((a.file.path.clone(), a.editor.text().to_owned())) } else { .None }
+    let unsaved: Vec<(str, str)> = []
+    if a.modified() { unsaved.push((a.file.path.clone(), a.editor.text().to_owned())) }
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            let d: view Doc = a.panes[p].docs[at]
+            if !a.in_use(p, at) && d.modified { unsaved.push((d.file.path.clone(), d.editor.text().to_owned())) }
+        }
+    }
     a.lookup = .Some(Lookup { id: a.search.last, root: a.search.root.clone(), query, unsaved, reread })
     a.search.reread = false
 }

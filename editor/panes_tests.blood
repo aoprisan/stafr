@@ -1,0 +1,470 @@
+/// Tabs, panes and the mouse, with bytes as a terminal sends them.
+namespace editor
+
+const ALT_1: str = "\u{1b}1"
+const ALT_2: str = "\u{1b}2"
+const ALT_3: str = "\u{1b}3"
+const ALT_MINUS: str = "\u{1b}-"
+const ALT_SHIFT_T: str = "\u{1b}T"
+const CTRL_W: str = "\u{17}"
+const SPLIT: str = "\u{1c}"
+const F6: str = "\u{1b}[17~"
+const SHIFT_F6: str = "\u{1b}[17;2~"
+const NEXT_TAB: str = "\u{1b}[6;5~"
+const LAST_TAB: str = "\u{1b}[5;5~"
+const CTRL_TAB: str = "\u{1b}[9;5u"
+
+/// What a terminal sends for the mouse: `code` is the button and more, and cells count from 0.
+fn mouse(code: u64, x: u64, y: u64, end: str = "M") -> str { "\u{1b}[<$code;${x + 1};${y + 1}$end" }
+
+fn press(x: u64, y: u64) -> str { mouse(0, x, y) }
+
+fn click(x: u64, y: u64) -> str { "${press(x, y)}${mouse(0, x, y, "m")}" }
+
+fn drag(x: u64, y: u64) -> str { mouse(32, x, y) }
+
+const WHEEL_UP: u64 = 64
+const WHEEL_DOWN: u64 = 65
+
+/// Each file in `names` open in `/`, with its name as the text.
+fn tabs_rig(names: Vec<str>) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    for n in names { put("/$n", n)? }
+    let r = open_rig("/${names[0]}")?
+    for i in 1..names.len() { r.send("$CTRL_O/${names[i]}\r") }
+    r
+}
+
+test "switches between tabs, and each keeps its place" {
+    provide { std.sys.MemFs } {
+        let r = tabs_rig(["unu", "doi", "trei"])?
+        assert r.term.row(0) == " unu ×  doi ×  trei ×" && r.term.row(1) == " 1 trei"
+        r.send("ș")
+        assert r.term.row(0) == " unu ×  doi ×  trei ●"
+        r.send(ALT_1)
+        assert r.app.file.path == "/unu" && !r.app.modified() && r.term.row(0) == " unu ×  doi ×  trei ●"
+        r.send("$NEXT_TAB$NEXT_TAB")
+        assert r.app.editor.text() == "ștrei" && r.app.editor.caret() == 2 && r.app.modified()
+        r.send(NEXT_TAB)
+        assert r.app.file.path == "/unu"
+        r.send(LAST_TAB)
+        assert r.app.file.path == "/trei"
+        // The one used last is /unu.
+        r.send(CTRL_TAB)
+        assert r.app.file.path == "/unu"
+        r.send(CTRL_TAB)
+        assert r.app.file.path == "/trei"
+        r.send("\u{1b}7")
+        assert shows(r, "No tab 7")
+        // A file that has a tab goes there, and undo is its own.
+        r.send("$CTRL_O/doi\r")
+        assert r.app.panes[0].docs.len() == 3 && r.app.file.path == "/doi"
+        r.send("$CTRL_Z$ALT_3$CTRL_Z")
+        assert r.app.editor.text() == "trei" && !r.app.modified()
+        // A new one comes after the one in use.
+        r.send("$ALT_1$CTRL_O/nou\r")
+        assert r.term.row(0) == " unu ×  nou ×  doi ×  trei ×"
+    }
+}
+
+test "files with the same name show their folder, and many tabs move along" {
+    provide { std.sys.MemFs } {
+        for d in ["a", "b", "un dosar mai lung"] { std.sys.Fs.create_dir("/$d")?; put("/$d/main.blood", "")? }
+        let r = open_rig("/a/main.blood")?
+        r.send("$CTRL_O/b/main.blood\r")
+        assert r.term.row(0) == " a/main.blood ×  b/main.blood ×"
+        r.send("$CTRL_O/un dosar mai lung/main.blood\r$CTRL_O/ț\r$CTRL_O/ș\r")
+        let row = r.term.row(0)
+        assert row.starts_with(" b/main.blood ×  un dosar mai lung/main.blood ×  ț ×  ș ×")
+        r.send(ALT_1)
+        assert r.term.row(0).starts_with(" a/main.blood ×  b/main.blood ×  un dosar mai lung")
+    }
+}
+
+test "closing asks about changes, goes to the tab used before, and opens again" {
+    provide { std.sys.MemFs } {
+        let r = tabs_rig(["unu", "doi", "trei"])?
+        r.send("$ALT_1$ALT_3$CTRL_W")
+        assert r.app.file.path == "/unu" && r.term.row(0) == " unu ×  doi ×"
+        r.send("x$CTRL_W")
+        assert shows(r, "Save unu before closing it?")
+        r.send(ESC)
+        assert r.app.question is .None && r.app.editor.text() == "xunu"
+        r.send(CTRL_W)
+        r.send("y")
+        assert disk("/unu")? == "xunu" && r.app.file.path == "/doi" && r.term.row(0) == " 1 doi"
+        r.send("y$CTRL_W")
+        r.send("n")
+        assert disk("/doi")? == "doi" && r.app.file.is_none() && r.app.tree.focused && !r.quit
+        r.send(CTRL_W)
+        assert shows(r, "Ctrl-Q quits")
+        r.send(ALT_SHIFT_T)
+        assert r.app.file.path == "/doi" && r.app.editor.position() == (1, 2) && !r.app.modified()
+        r.send("$ALT_SHIFT_T$ALT_SHIFT_T")
+        assert r.app.panes[0].docs.len() == 3 && r.app.file.path == "/trei"
+        r.send(ALT_SHIFT_T)
+        assert shows(r, "Nothing was closed")
+        // If it also changed on disk, that question comes too.
+        r.send("x")
+        put("/trei", "alt")?
+        r.send(CTRL_W)
+        r.send("y")
+        assert shows(r, "changed on disk")
+        r.send("n")
+        assert r.app.file.path == "/trei" && disk("/trei")? == "alt"
+        r.send(CTRL_W)
+        r.send("y")
+        r.send("y")
+        assert r.app.file.path != "/trei" && disk("/trei")? == "xtrei"
+    }
+}
+
+test "quitting asks about each file with changes" {
+    provide { std.sys.MemFs } {
+        let r = tabs_rig(["unu", "doi", "trei"])?
+        r.send("x${ALT_1}y$ALT_2$CTRL_Q")
+        assert shows(r, "Save unu before quitting?") && r.app.file.path == "/unu"
+        r.send("n")
+        assert !r.quit && shows(r, "Save trei before quitting?")
+        // Staying brings back the question about the first.
+        r.send("$ESC$CTRL_Q")
+        assert r.app.file.path == "/trei" && !r.quit
+        r.send("n")
+        assert !r.quit && r.app.file.path == "/unu"
+        r.send("y")
+        assert r.quit && disk("/unu")? == "yunu" && disk("/trei")? == "trei"
+    }
+}
+
+test "splits to the right and down, and moves between panes" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\ndoi\ntrei\npatru")?
+        let r = open_rig("/a")?
+        r.send("$DOWN$SPLIT")
+        assert r.app.panes.len() == 2 && r.app.pane == 1 && r.app.editor.position() == (2, 1)
+        assert r.term.row(0) == " a ×                              │ a ×"
+        assert r.term.row(1) == " 1 unu                            │ 1 unu"
+        // What is typed in one shows in the other, which keeps its place.
+        r.send("ș")
+        assert r.term.row(2) == " 2 șdoi                           │ 2 șdoi" && r.term.row(0) == " a ●                              │ a ●"
+        r.send("$SHIFT_F6")
+        assert r.app.pane == 0 && r.app.modified() && r.app.editor.position() == (2, 1)
+        r.send(CTRL_S)
+        assert !r.app.modified() && !r.app.panes[1].docs[0].modified && disk("/a")? == "unu\nșdoi\ntrei\npatru"
+        r.send(F6)
+        assert r.app.pane == 1 && !r.app.modified()
+        // Another file there leaves the first pane alone.
+        r.send("$CTRL_O/b\r")
+        assert r.term.row(0) == " a ×                              │ a ×  b ×"
+        r.send("$CTRL_W$CTRL_W")
+        assert r.app.panes.len() == 1 && r.term.row(0) == " 1 unu" && r.app.pane == 0
+        // Seven rows are too few for two that are under each other.
+        r.send(ALT_MINUS)
+        assert shows(r, "No room to split")
+        r.term = tui.TestApp.new<Msg>(70, 13)
+        r.draw()
+        r.send(ALT_MINUS)
+        assert r.app.panes.len() == 2 && r.app.panes[1].below && r.term.row(0) == " a ×" && r.term.row(6) == " a ×"
+        r.send("$SPLIT")
+        assert r.app.panes.len() == 3 && !r.app.panes[2].below
+        // Going round, and by number.
+        r.send(F6)
+        assert r.app.pane == 0
+        r.send("\u{1b}[50;5u")
+        assert r.app.pane == 1
+        // Closing the first of a column leaves the other there.
+        r.send("\u{1b}[49;5u$CTRL_W")
+        assert r.app.panes.len() == 2 && !r.app.panes[0].below && r.app.pane == 0
+    }
+}
+
+test "changes stay while another pane has the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/a", "unu")?
+        let r = open_rig("/a")?
+        r.app.keep_in = "/state/stafr"
+        r.send("x$SPLIT")
+        assert r.app.to_keep().len() == 1
+        r.send(CTRL_W)
+        assert r.app.question is .None && r.app.panes.len() == 1 && r.app.editor.text() == "xunu" && r.app.modified()
+        // The copy is still needed, until it is saved in either.
+        assert r.app.to_keep().len() == 0
+        r.send("$SPLIT$CTRL_S")
+        let orders = r.app.to_keep()
+        assert orders.len() == 1 && orders[0] is .Gone { path } && path == "/a"
+        r.send(F6)
+        assert r.app.to_keep().len() == 0
+        // Quitting asks once for both.
+        r.send("y$CTRL_Q")
+        r.send("n")
+        assert r.quit
+    }
+}
+
+test "each file with changes has a copy, which goes with the tab" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let r = tabs_rig(["unu", "doi"])?
+        r.app.keep_in = "/state/stafr"
+        let orders: Vec<Keep> = []
+        r.send("x")
+        orders.append_move(r.app.to_keep())
+        r.send("${ALT_1}y")
+        orders.append_move(r.app.to_keep())
+        assert orders.len() == 2
+        r.send("$ALT_2")
+        assert r.app.to_keep().len() == 0
+        r.send(CTRL_W)
+        r.send("n")
+        orders.append_move(r.app.to_keep())
+        keep_all(move orders, "7")
+        assert find_copy("/state/stafr", "/doi", "") is .None && find_copy("/state/stafr", "/unu", "") is .Some(f) && f.text == "yunu"
+    }
+}
+
+test "panes without room give way to the one in use" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu")?
+        let r = open_rig("/a")?
+        r.send("$SPLIT$SPLIT")
+        assert r.app.panes.len() == 3
+        r.term = tui.TestApp.new<Msg>(40, 8)
+        r.draw()
+        assert r.term.row(1) == " 1 unu"
+        r.send(F6)
+        assert r.app.pane == 0 && r.term.row(1) == " 1 unu"
+        for (wide, high) in [(1u16, 1u16), (3, 2), (17, 3), (34, 9), (200, 60)] {
+            let small = tui.TestApp.new<Msg>(wide, high)
+            let _ = small.draw { mut v => r.app.draw(mut v) }
+        }
+    }
+}
+
+test "room is shared without gaps" {
+    verify.property(name: "layout", seed: 7, trials: 300) { mut t =>
+        let panes: Vec<Pane> = []
+        for i in 0..t.uint_span(1, 7) { panes.push(Pane { docs: [], below: i > 0 && t.pick(2) == 0, wide: t.uint_span(1, 90), tall: t.uint_span(1, 40) }) }
+        let room = Area { x: t.uint_span(0, 40), y: 0, wide: t.uint_span(0, 260), high: t.uint_span(0, 80) }
+        let areas = lay_out(panes, room, 0)
+        if areas.len() != panes.len() { return areas.len() == 1 && areas[0].1 == room }
+        let filled = 0u64
+        let columns = 0u64
+        for (p, area) in areas {
+            filled += area.wide * area.high
+            if p == 0 || !panes[p].below { columns += 1 }
+            if area.x < room.x || area.x + area.wide > room.x + room.wide || area.y + area.high > room.high { return false }
+        }
+        filled + (columns - 1) * room.high == room.wide * room.high
+    }
+}
+
+test "clicks and drags in the text" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu doi\nț🛒 trei\npatru")?
+        let r = open_rig("/a")?
+        r.send(click(3 + 4, 0))
+        assert r.app.editor.position() == (1, 5) && r.app.editor.selection() is .None
+        // Two and three clicks, if they come soon enough.
+        r.send(click(3 + 4, 0))
+        assert r.app.editor.selected_text() == "doi"
+        r.send(click(3 + 4, 0))
+        assert r.app.editor.selected_text() == "unu doi\n"
+        r.send(click(3 + 4, 0))
+        assert r.app.editor.selection() is .None
+        r.app.mouse.now = 1_000_000_000
+        r.send(click(3 + 4, 0))
+        assert r.app.editor.selection() is .None
+        r.send("${press(3 + 1, 0)}${drag(3 + 3, 1)}${mouse(0, 3 + 3, 1, "m")}")
+        assert r.app.editor.selected_text() == "nu doi\nț🛒"
+        // Nothing is held any more.
+        r.send(drag(3, 2))
+        assert r.app.editor.selected_text() == "nu doi\nț🛒"
+        // Shift goes on, and typing takes its place.
+        r.send(mouse(4, 3 + 3, 0))
+        assert r.app.editor.selected_text() == "nu"
+        r.send("x")
+        assert r.app.editor.text().starts_with("ux doi\n")
+        // Moving without a button does nothing.
+        r.send(mouse(35, 5, 1))
+        assert r.app.editor.position() == (1, 3)
+    }
+}
+
+test "the wheel scrolls what is under it" {
+    provide { std.sys.MemFs } {
+        let text = ""
+        for i in 1..41 { text.push("rând $i\n") }
+        put("/a", text)?
+        let r = open_rig("/a")?
+        r.send(mouse(WHEEL_DOWN, 5, 3))
+        assert r.term.row(0) == "  4 rând 4" && r.app.editor.caret() == 0
+        r.send(mouse(WHEEL_UP, 5, 3))
+        assert r.term.row(0) == "  1 rând 1"
+        r.send(SPLIT)
+        r.send(mouse(WHEEL_DOWN, 5, 3))
+        assert r.app.pane == 1 && r.term.row(1) == "  4 rând 4                        │  1 rând 1"
+        // Dragging past the edge does it too, but the first row is still text.
+        r.send("${press(38, 3)}${drag(38, 0)}${mouse(0, 38, 0, "m")}")
+        assert r.app.editor.position().0 == 1
+        // With the button held the selection goes on.
+        r.send("${press(38, 1)}${mouse(WHEEL_DOWN, 40, 3)}")
+        let .Some(range) = r.app.editor.selection() else { assert false; return }
+        assert range.end - range.start > 3 * 8 && r.term.row(1).ends_with("4 rând 4")
+        // A list too.
+        for i in 10..40 { put("/f$i", "")? }
+        r.send("${mouse(0, 0, 0, "m")}${CTRL_P}f${mouse(WHEEL_DOWN, 5, 5)}")
+        assert r.app.picker.chosen == 3
+        r.send(click(5, 5))
+        assert r.app.prompt is .None && r.app.file.path.starts_with("/f")
+    }
+}
+
+test "a drag in the first row selects in it, also when scrolled" {
+    provide { std.sys.MemFs } {
+        let text = ""
+        for i in 10..40 { text.push("rând $i\n") }
+        put("/a", text)?
+        let r = open_rig("/a")?
+        r.send("${mouse(WHEEL_DOWN, 5, 3)}${press(4, 0)}${drag(8, 0)}")
+        assert r.app.editor.selected_text() == "rând" && r.term.row(0) == "  4 rând 13"
+    }
+}
+
+test "clicks on tabs show and close them" {
+    provide { std.sys.MemFs } {
+        let r = tabs_rig(["unu", "doi", "trei"])?
+        assert r.term.row(0) == " unu ×  doi ×  trei ×"
+        r.send(click(2, 0))
+        assert r.app.file.path == "/unu"
+        r.send(click(12, 0))
+        assert r.term.row(0) == " unu ×  trei ×" && r.app.file.path == "/unu"
+        // The middle button closes too.
+        r.send("x${mouse(1, 9, 0)}")
+        assert r.term.row(0) == " 1 xunu"
+        // The one after the last tab does nothing to it.
+        r.send("$CTRL_O/doi\r${click(60, 0)}")
+        assert r.app.file.path == "/doi" && r.app.panes[0].docs.len() == 2
+        r.send(click(5, 0))
+        assert r.app.question is .Close && r.app.file.path == "/unu"
+        // The answer is a key.
+        r.send(click(9, 0))
+        assert r.app.question is .Close && r.app.file.path == "/unu"
+    }
+}
+
+test "a click goes to another pane, and edges can be dragged" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\ndoi")?
+        let r = open_rig("/a")?
+        r.term = tui.TestApp.new<Msg>(70, 13)
+        r.draw()
+        r.send("$SPLIT$ALT_MINUS")
+        r.send(click(3 + 2, 2))
+        assert r.app.pane == 0 && r.app.editor.position() == (2, 3)
+        // The empty part of a row of tabs belongs to the pane.
+        r.send(click(60, 0))
+        assert r.app.pane == 1
+        assert r.term.row(0).starts_with(" a ×                              │")
+        r.send("${press(34, 5)}${drag(20, 5)}${mouse(0, 20, 5, "m")}")
+        assert r.term.row(0) == " a ×                │ a ×"
+        // Not further than a pane needs.
+        r.send("${press(20, 5)}${drag(2, 5)}${mouse(0, 2, 5, "m")}")
+        assert r.term.row(0) == " a ×            │ a ×"
+        r.send("${press(60, 6)}${drag(60, 8)}${mouse(0, 60, 8, "m")}")
+        assert r.term.row(8).ends_with("│ a ×") && r.app.pane == 2
+        r.send("${press(60, 8)}${drag(60, 0)}${mouse(0, 60, 0, "m")}")
+        assert r.term.row(4).ends_with("│ a ×")
+    }
+}
+
+test "clicks in the tree, and its edge" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = folder_rig("/p")?
+        assert r.term.row(1) == " ▸ a" && r.term.row(3) == " ▸ Zid"
+        r.send(click(4, 3))
+        assert r.app.tree.focused && r.term.row(3) == " ▾ Zid"
+        r.send(click(4, 4))
+        assert r.app.file.path == "/p/Zid/z" && !r.app.tree.focused
+        assert r.term.row(0).starts_with(" p                       1")
+        r.send("${press(23, 3)}${drag(28, 3)}${mouse(0, 28, 3, "m")}x")
+        assert r.app.editor.text().starts_with("x") && r.term.row(0).starts_with(" p                            1 x")
+        // The wheel scrolls it without choosing.
+        for i in 10..40 { put("/p/f$i", "")? }
+        r.send("$CTRL_E$ESC")
+        let was = r.app.tree.chosen
+        let first = r.term.row(1)
+        r.send(mouse(WHEEL_DOWN, 5, 3))
+        assert r.app.tree.chosen == was && r.term.row(1) != first && !r.app.tree.focused
+        r.send(mouse(WHEEL_UP, 5, 3))
+        assert r.term.row(1) == first
+    }
+}
+
+test "a click closes what is open over the text" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu doi")?
+        let r = open_rig("/a")?
+        r.send("$CTRL_G")
+        assert !(r.app.prompt is .None)
+        r.send(click(3 + 4, 0))
+        assert r.app.prompt is .None && r.app.editor.caret() == 4
+        r.send("x$CTRL_Q${click(3, 0)}")
+        assert r.app.question is .Quit && r.app.editor.caret() == 5
+    }
+}
+
+test "Ctrl-W and Ctrl-Backspace delete a word in a prompt" {
+    provide { std.sys.MemFs } {
+        let r = open_rig("/a")?
+        r.send("$CTRL_F")
+        r.send("unu doi$CTRL_W")
+        assert r.app.entry.text() == "unu "
+        r.send("\u{1b}[127;5u")
+        assert r.app.entry.text() == ""
+    }
+}
+
+/// What must hold after anything that is done.
+fn panes_ok(a: App) -> bool {
+    if a.pane >= a.panes.len() || a.panes[0].below { return false }
+    let names: Vec<str> = []
+    for p in 0..a.panes.len() {
+        if a.panes[p].at >= a.panes[p].docs.len() { return false }
+        for at in 0..a.panes[p].docs.len() {
+            let path = a.path_of(p, at)
+            // Only the very last pane may have no file, and no pane has one twice.
+            if path == "" && (a.panes.len() > 1 || a.panes[p].docs.len() > 1) { return false }
+            if names.contains("$p$path") { return false }
+            names.push("$p$path")
+            if path == a.file.path && !a.in_use(p, at) {
+                let d: view Doc = a.panes[p].docs[at]
+                if d.editor.text() != a.editor.text() || d.saved != a.saved || d.modified != a.modified() { return false }
+            }
+        }
+    }
+    true
+}
+
+test "whatever is pressed and clicked, tabs and panes stay whole" {
+    verify.property(name: "panes", seed: 11, trials: 150) { mut t =>
+        provide { std.sys.MemFs } {
+            try {
+                for n in ["a", "b.md", "ț"] { put("/$n", "unu $n\n\tdoi 🛒\n")? }
+                let r = open_rig("/a")?
+                r.term = tui.TestApp.new<Msg>(90, 20)
+                r.draw()
+                let keys = [CTRL_W, SPLIT, ALT_MINUS, F6, SHIFT_F6, NEXT_TAB, CTRL_TAB, ALT_1, ALT_2, ALT_SHIFT_T, CTRL_S, CTRL_Q, "y", "n", ESC, "ș", CTRL_Z, CTRL_E, CTRL_B, DOWN, "\r", CTRL_P, "$CTRL_O/a\r", "$CTRL_O/b.md\r", "$CTRL_O/ț\r", "$CTRL_O/nou\r"]
+                let codes = [0u64, 0, 0, 1, 4, 32, 32, 64, 65, 68]
+                for _i in 0..t.uint_span(1, 60) {
+                    if t.pick(2) == 0 {
+                        r.send(keys[t.pick(keys.len())])
+                    } else {
+                        r.send(mouse(codes[t.pick(codes.len())], t.uint_span(0, 89), t.uint_span(0, 19), if t.pick(5) == 0 { "m" } else { "M" }))
+                    }
+                    if r.quit { return true }
+                    if !panes_ok(r.app) { return false }
+                }
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+}

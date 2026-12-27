@@ -16,8 +16,8 @@ pub struct Request {
 
 @derive(std.Eq, std.Show)
 pub enum Outcome {
-    /// Problems in the file, how many there are in other files, and the place of the first of those.
-    Checked { here: Vec<stafr.Problem>, elsewhere: u64, first: Option<Place> }
+    /// Problems, each with its file as the compiler names it, and how many name no place.
+    Checked { found: Vec<(str, stafr.Problem)>, unplaced: u64 }
     Failed { why: str }
 }
 
@@ -67,7 +67,7 @@ pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], report:
                 continue
             },
         }
-        if output is .Some(json) { report(.CheckDone { id: request.id, outcome: read_outcome(json, request.path) }) }
+        if output is .Some(json) { report(.CheckDone { id: request.id, outcome: read_outcome(json) }) }
     }
 }
 
@@ -100,32 +100,23 @@ priv fn run_check(requests: std.sync.Channel<Request>, words: [str], root: str) 
     .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-/// Reads the checker's JSON. `path` is the file being edited.
-priv fn read_outcome(json: [u8], path: str) -> Outcome {
+/// Reads the checker's JSON.
+priv fn read_outcome(json: [u8]) -> Outcome {
     try {
         let root = std.json.Cursor.new(json)
-        let here: Vec<stafr.Problem> = []
-        let elsewhere = 0u64
-        let first: Option<Place> = .None
+        let all: Vec<(str, stafr.Problem)> = []
+        let unplaced = 0u64
         if root.opt_field("diagnostics")? is .Some(found) {
             let list = found
             while list.next_elem()? is .Some(item) {
-                let found = read_diagnostic(item.as_str()?)
-                if found is .Some((file, problem)) && file == path {
-                    here.push(problem.clone())
-                } else {
-                    if first is .None && found is .Some((file, problem)) {
-                        first = .Some(Place { path: file.clone(), line: problem.line, column: problem.column })
-                    }
-                    elsewhere += 1
-                }
+                if read_diagnostic(item.as_str()?) is .Some(one) { all.push(one.clone()) } else { unplaced += 1 }
             }
         }
-        if here.len() == 0 && elsewhere == 0 && !root.field("ok")?.as_bool()? {
+        if all.len() == 0 && unplaced == 0 && !root.field("ok")?.as_bool()? {
             // No project, a broken manifest, a wrong toolchain and so on.
             return .Failed { why: root.opt_str("message")?.unwrap_or("blood check gave no reason") }
         }
-        .Checked { here: move here, elsewhere, first: move first }
+        .Checked { found: move all, unplaced }
     } catch {
         std.json.Bad { .. } => .Failed { why: "blood check gave unexpected output" },
     }

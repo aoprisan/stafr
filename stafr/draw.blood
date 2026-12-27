@@ -97,13 +97,13 @@ priv fn rows_between<H: Highlighter>(e: Editor<H>, first: u64, row: u64) -> u64 
     row - first - hidden
 }
 
-/// Scrolls as little as needed to bring the caret's `row` into `count` rows, and lists the rows to
-/// draw.
+/// Scrolls as little as needed to bring the caret's `row` into `count` rows, unless the mouse scrolled
+/// away from it, and lists the rows to draw.
 priv fn choose_rows<H: Highlighter>(mut e: Editor<H>, row: u64, count: u64) {
     if e.top >= e.starts.len() { e.top = e.starts.len() - 1 }
     if fold_over(e.folds, e.top) is .Some(f) { e.top = f.head }
-    if row < e.top { e.top = row }
-    if rows_between(e, e.top, row) >= count {
+    if row < e.top && !e.away { e.top = row }
+    if !e.away && rows_between(e, e.top, row) >= count {
         e.top = row
         for _i in 1..count { e.top = row_above(e.folds, e.top) ?? { break } }
     }
@@ -145,8 +145,9 @@ priv fn follow(mut first: u64, at: u64, size: u64) {
 
 /// Draws the gutter and the visible lines in `width` by `height` cells, scrolled to the caret.
 /// `key` names the input for focus. The view needs the size because the widget only declares what
-/// fits, and `tui` lays out after that. Without `colours`, it follows the terminal's ground.
-pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor<H>, width: u64, height: u64, colours: Option<Palette> = .None) {
+/// fits, and `tui` lays out after that. Without `colours`, it follows the terminal's ground. Of several
+/// editors on the screen, the ones without the keys take `focused: false`, and show no caret.
+pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor<H>, width: u64, height: u64, colours: Option<Palette> = .None, focused: bool = true) {
     let palette = colours ?? palette_for<Msg>(v)
     let gutter = gutter_width(e.starts.len())
     let columns = if width > gutter { width - gutter } else { 1 }
@@ -157,7 +158,7 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
     e.input.set_width_method(v.width_method)
     e.page = rows
     let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
-    follow(mut e.left, col, columns)
+    if !e.away { follow(mut e.left, col, columns) }
     choose_rows(mut e, row, rows)
     e.pair = bracket_pair(mut e, NEAR_ROWS)
     let line_from = 0u64
@@ -189,22 +190,54 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
                 v.text("${r + 1}", tui.TextOptions { foreground: colour, width: .Fill, align: .End })
             }
         }
+        if !focused { draw_unfocused(mut v, e, palette); return }
+        let last = e.rows[e.rows.len() - 1]
+        let in_sight = row >= e.top && row <= last && col >= e.left && col <= e.left + columns
         v.input_box(key, e.shown, tui.InputOptions {
             height: .Fill,
             multiline: true,
-            cursor_col: (col - e.left).to_u32(),
-            cursor_row: rows_between(e, e.top, row).to_u32(),
+            cursor_col: (col - std.num.min<u64>(col, e.left)).to_u32(),
+            // `tui` shows no caret outside the box.
+            cursor_row: if in_sight { rows_between(e, e.top, row).to_u32() } else { std.u32.MAX },
         })
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to
-            let marked = run.selected || run.found
-            if !current && !run.problem && !marked && !run.bracket && run.kind is .Plain { continue }
-            v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), tui.Style {
-                foreground: if marked { tui.Color.default() } else if run.problem { palette.problem } else { palette.of(run.kind) },
-                background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
-                bold: run.kind is .Keyword || run.bracket,
-                underline: run.problem,
-            })
+            if !current && !run.problem && !run.selected && !run.found && !run.bracket && run.kind is .Plain { continue }
+            v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), style_of(run, palette, current))
+        }
+    }
+}
+
+priv fn style_of(run: Run, palette: Palette, current: bool) -> tui.Style {
+    tui.Style {
+        foreground: if run.selected || run.found { tui.Color.default() } else if run.problem { palette.problem } else { palette.of(run.kind) },
+        background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
+        bold: run.kind is .Keyword || run.bracket,
+        underline: run.problem,
+    }
+}
+
+/// Draws the lines as text. An input would take the focus when clicked, and lose its colours if that is
+/// turned off.
+priv fn draw_unfocused<Msg, H: Highlighter>(mut v: tui.View<Msg>, e: Editor<H>, palette: Palette) {
+    v.col(tui.Box { width: .Fill, height: .Fill, clip: true }) { v =>
+        let from = 0u64
+        let r = 0u64
+        for _row in e.rows {
+            let to = std.text.find_from(e.shown, "\n", from) ?? e.shown.len()
+            v.rich(tui.TextOptions { width: .Fill }) { v =>
+                let at = from
+                while r < e.runs.len() && e.runs[r].start < to {
+                    let run = e.runs[r]
+                    if run.start > at { v.span(e.shown[at..run.start]) }
+                    v.span(e.shown[run.start..run.end], style_of(run, palette, false))
+                    at = run.end
+                    r += 1
+                }
+                // An empty text takes no row.
+                if at < to { v.span(e.shown[at..to]) } else if from == to { v.span(" ") }
+            }
+            from = to + 1
         }
     }
 }

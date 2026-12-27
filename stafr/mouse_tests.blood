@@ -1,0 +1,148 @@
+/// Clicks, drags and scrolling, by the cells of the widget.
+namespace stafr
+
+const LINES: str = "unu doi_ț += 3\n\tș🛒 x\nfn a() {\n    1\n}\nșase"
+
+struct MouseRig { app: tui.TestApp<Msg>, e: Editor<Sample>, width: u16, height: u16 }
+
+fn mouse_rig(text: str, width: u16, height: u16) -> MouseRig {
+    let r = MouseRig { app: tui.TestApp.new<Msg>(width, height), e: Editor.new(text.clone(), Sample {}), width, height }
+    r.draw()
+    let _ = r.app.press(terminal.KEY_TAB, 0)
+    r.draw()
+    r
+}
+
+fn MouseRig.draw(mut r: MouseRig) {
+    let (width, height) = (r.width.to_u64(), r.height.to_u64())
+    let _ = r.app.draw { mut v => editor(mut v, "code", mut r.e, width, height) }
+}
+
+test "a click goes to the character there" {
+    let r = mouse_rig(LINES, 20, 4)
+    // The gutter takes three cells.
+    r.e.press_at(3 + 4, 0)
+    assert r.e.position() == (1, 5) && r.e.selection() is .None
+    // Inside a tab, and on the second half of a wide character.
+    r.e.press_at(3 + 2, 1)
+    assert r.e.position() == (2, 1)
+    r.e.press_at(3 + 6, 1)
+    assert r.e.position() == (2, 3)
+    // Past the end of a line, and below the last row.
+    r.e.press_at(19, 1)
+    assert r.e.position() == (2, 6)
+    r.e.press_at(3, 99)
+    assert r.e.position() == (4, 1)
+}
+
+test "two clicks take a word, three a line, and so does the gutter" {
+    let r = mouse_rig(LINES, 20, 4)
+    for (cell, word) in [(3u64, "unu"), (3 + 3, " "), (3 + 6, "doi_ț"), (3 + 11, "+="), (19, "3")] {
+        r.e.press_at(cell, 0, 2)
+        assert r.e.selected_text() == word
+    }
+    r.e.press_at(5, 0, 3)
+    assert r.e.selected_text() == "unu doi_ț += 3\n"
+    r.e.press_at(1, 1)
+    assert r.e.in_gutter(1) && !r.e.in_gutter(3) && r.e.selected_text() == "\tș🛒 x\n"
+}
+
+test "a drag selects both ways, by what was pressed" {
+    let r = mouse_rig(LINES, 20, 4)
+    r.e.press_at(3 + 4, 0)
+    r.e.drag_to(3 + 7, 0)
+    assert r.e.selected_text() == "doi" && r.e.caret() == 7
+    r.e.drag_to(3, 0)
+    assert r.e.selected_text() == "unu " && r.e.caret() == 0
+    r.e.drag_to(3 + 4, 0)
+    assert r.e.selection() is .None
+    // Whole words, the first one always.
+    r.e.press_at(3 + 5, 0, 2)
+    r.e.drag_to(3 + 1, 0)
+    assert r.e.selected_text() == "unu doi_ț" && r.e.caret() == 0
+    r.e.drag_to(3 + 10, 0)
+    assert r.e.selected_text() == "doi_ț +="
+    r.e.press_at(0, 1)
+    r.e.drag_to(9, 0)
+    assert r.e.selected_text() == "unu doi_ț += 3\n\tș🛒 x\n"
+    // Shift goes on from the caret.
+    r.e.press_at(3 + 4, 0)
+    r.e.press_at(3 + 7, 0, 1, true)
+    assert r.e.selected_text() == "doi"
+    r.e.press_at(3, 0, 1, true)
+    assert r.e.selected_text() == "unu "
+}
+
+test "a drag past the edge scrolls" {
+    let r = mouse_rig(LINES, 20, 3)
+    r.e.press_at(3, 0)
+    r.e.drag_to(3, 3)
+    r.draw()
+    r.e.drag_to(3, 3)
+    r.draw()
+    assert r.e.position() == (5, 1) && r.app.row(0) == " 3 fn a() {"
+    r.e.drag_to(3, -1)
+    r.draw()
+    assert r.e.position() == (2, 1) && r.app.row(0).starts_with(" 2 ")
+    assert r.e.selected_text() == "unu doi_ț += 3\n"
+}
+
+test "scrolling leaves the caret, which comes back when it moves" {
+    let r = mouse_rig(LINES, 20, 3)
+    r.e.scroll(2)
+    r.draw()
+    assert r.app.row(0) == " 3 fn a() {" && r.e.caret() == 0 && !r.app.rt.grid.cursor_visible
+    r.e.scroll(99)
+    r.draw()
+    assert r.app.row(2) == " 6 șase"
+    r.e.scroll(-1)
+    r.draw()
+    assert r.app.row(0) == " 3 fn a() {"
+    let _ = r.e.handle_key(tui.KeyEvent { code: terminal.KEY_RIGHT })
+    r.draw()
+    assert r.app.row(0) == " 1 unu doi_ț += 3" && r.app.rt.grid.cursor_visible
+    // Another version of the text leaves the view alone.
+    r.e.scroll(3)
+    r.e.set_text("0${r.e.text()}")
+    r.draw()
+    assert r.app.row(0) == " 4     1"
+    // Sideways, as far as there is something to see.
+    r.e.scroll(-9)
+    r.e.scroll_sideways(4)
+    r.draw()
+    assert r.app.row(0) == " 1  doi_ț += 3"
+    r.e.scroll_sideways(99)
+    r.draw()
+    assert r.app.row(0) == " 1 3"
+    r.e.scroll_sideways(-99)
+    r.draw()
+    assert r.app.row(0) == " 1 0unu doi_ț += 3"
+}
+
+test "scrolling and clicking pass hidden lines" {
+    let r = mouse_rig(LINES, 20, 3)
+    assert r.e.hide_lines(3, 5)
+    r.e.scroll(3)
+    r.draw()
+    assert r.app.row(0).starts_with(" 2 ") && r.app.row(2) == " 6 șase"
+    r.e.press_at(4, 2)
+    assert r.e.position() == (6, 2)
+    r.e.press_at(0, 1)
+    assert r.e.selected_text() == "fn a() {\n    1\n}\n" && r.e.hidden_count() == 2
+}
+
+test "without the focus it looks the same, but for the caret" {
+    let r = mouse_rig("fn ț() {\n\n\t// 🛒 long long long\n  x\n}", 16, 4)
+    r.e.select(0, 4)
+    r.draw()
+    let app = tui.TestApp.new<Msg>(16, 4)
+    let _ = app.draw { mut v => editor(mut v, "b", mut r.e, 16, 4, .None, false) }
+    for row in 0..4 {
+        assert app.row(row) == r.app.row(row)
+    }
+    // A comment after a tab, its wide character, and plain text.
+    for (x, row) in [(7u64, 2u64), (10, 2), (13, 2), (5, 3), (1, 0)] {
+        assert terminal.cell_style(app.rt.grid, x, row).fg == terminal.cell_style(r.app.rt.grid, x, row).fg
+    }
+    assert terminal.cell_style(app.rt.grid, 3, 0).bg == DARK.selection.to_term() && !app.rt.grid.cursor_visible
+}

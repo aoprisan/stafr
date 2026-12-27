@@ -205,7 +205,7 @@ const PIECES: [str; 18] = ["a", "ab ", "aș", "ș", "ț ă", "🛒", "👨‍�
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(26) {
+    match t.pick(30) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -236,6 +236,9 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
         19 | 20 => { let _ = e.complete() },
         22 | 23 => { let _ = e.toggle_lines() },
         24 => { let _ = e.hide_blocks() },
+        25 => e.press_at(t.uint_span(0, 32), t.uint_span(0, 7), t.uint_span(1, 3), t.pick(3) == 0),
+        26 | 27 => e.drag_to(t.uint_span(0, 32), t.uint_span(0, 8).to_i64() - 1),
+        28 => if t.pick(3) == 0 { e.scroll_sideways(t.uint_span(0, 9).to_i64() - 4) } else { e.scroll(t.uint_span(0, 9).to_i64() - 4) },
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
 }
@@ -422,6 +425,11 @@ test "the cursor is always on screen, on the caret's row" {
             let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
             let row = caret_row(e)
             let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
+            // Scrolled away with the mouse, it is only drawn where it really is.
+            if e.away {
+                good = good && (!app.rt.grid.cursor_visible || e.caret_cell() == (app.rt.grid.cursor_col, app.rt.grid.cursor_row))
+                continue
+            }
             good = good && e.rows.contains(row)
                 && col >= e.left && col - e.left < COLS.to_u64() - gutter_width(e.starts.len())
         }

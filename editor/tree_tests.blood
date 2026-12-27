@@ -58,12 +58,12 @@ test "opens a file from the tree, and Esc and Ctrl-E switch between them" {
         r.send("$CTRL_E$CTRL_X$CTRL_Z \u{1b}[127;5u")
         assert r.app.editor.text() == "xț" && r.app.tree.focused
         r.send("$DOWN\r")
-        // Unsaved changes are asked about, and Esc stays.
+        // Another file gets its own tab, and the first keeps its changes.
         r.send("$DOWN$DOWN$DOWN$DOWN\r")
-        assert r.app.question is .Leave
-        r.send(ESC)
-        assert r.app.tree.focused && r.app.file.path == "/p/a/x 🛒.md"
-        r.send(CTRL_S)
+        assert r.app.file.path != "/p/a/x 🛒.md" && !r.app.tree.focused && !r.app.modified()
+        r.send(ALT_1)
+        assert r.app.file.path == "/p/a/x 🛒.md" && r.app.editor.text() == "xț" && chosen(r.app.tree) == "a/x 🛒.md"
+        r.send("$CTRL_E$CTRL_S")
         assert !r.app.modified() && r.app.tree.focused
     }
 }
@@ -89,7 +89,7 @@ test "the tree follows the open file" {
         let left = paths(r.app.tree)
         assert left[left.len() - 1] == "A.md"
         r.send(CTRL_B)
-        assert !r.app.tree.shown && !r.app.tree.focused && r.term.row(0) == " 1 ș"
+        assert !r.app.tree.shown && !r.app.tree.focused && r.term.row(1) == " 1 ș"
         r.send(CTRL_B)
         assert r.app.tree.shown && r.app.tree.focused
     }

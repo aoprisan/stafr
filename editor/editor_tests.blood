@@ -89,16 +89,16 @@ test "quitting with changes asks first" {
         let r = open_rig("/a")?
         r.send("x")
         r.send(CTRL_Q)
-        assert !r.quit && shows(r, "Save changes before quitting?")
+        assert !r.quit && shows(r, "Save a before quitting?")
         r.send("q")
         assert !r.quit && r.app.editor.text() == "xone"
         r.send(ESC)
-        assert !r.quit && !shows(r, "Save changes")
+        assert !r.quit && !shows(r, "Save a")
         r.send(CTRL_Q)
         r.send("n")
         assert r.quit && disk("/a")? == "one"
-        r.quit = false
-        r.send(CTRL_Q)
+        let r = open_rig("/a")?
+        r.send("x$CTRL_Q")
         r.send("y")
         assert r.quit && disk("/a")? == "xone"
     }
@@ -293,14 +293,13 @@ test "sorts problems by file, and says why a check gave none" {
     let mine = diagnostic("app/a.blood:1:4", "unknown_name: `ț`")
     let other = diagnostic("app/b.blood:1:4", "x")
     let reply = std.json.encode(Reply { ok: false, diagnostics: [other, mine, "[link] no place"] })
-    assert read_outcome(reply, "app/a.blood") == .Checked {
-        here: [problem(1, 4, "unknown_name: `ț` (app.f)")], elsewhere: 2,
-        first: .Some(Place { path: "app/b.blood", line: 1, column: 4 }),
+    assert read_outcome(reply) == .Checked {
+        found: [("app/b.blood", problem(1, 4, "x (app.f)")), ("app/a.blood", problem(1, 4, "unknown_name: `ț` (app.f)"))], unplaced: 1,
     }
-    assert read_outcome("{\"ok\":true,\"diagnostics\":[]}", "a") == .Checked { here: [], elsewhere: 0, first: .None }
-    assert read_outcome("{\"ok\":false,\"error\":\"no_project\",\"message\":\"no project\"}", "a") == .Failed { why: "no project" }
+    assert read_outcome("{\"ok\":true,\"diagnostics\":[]}") == .Checked { found: [], unplaced: 0 }
+    assert read_outcome("{\"ok\":false,\"error\":\"no_project\",\"message\":\"no project\"}") == .Failed { why: "no project" }
     for bad in ["", "thread panicked", "{\"diagnostics\":[1]}", "{}"] {
-        assert read_outcome(bad, "a") == .Failed { why: "blood check gave unexpected output" }
+        assert read_outcome(bad) == .Failed { why: "blood check gave unexpected output" }
     }
 }
 
@@ -329,9 +328,8 @@ fn Rig.finish(mut r: Rig, id: u64, move outcome: Outcome) needs { std.sys.Fs } {
     r.draw()
 }
 
-fn found(line: u64, column: u64, message: str) -> Outcome {
-    .Checked { here: [problem(line, column, message)], elsewhere: 0, first: .None }
-}
+/// An outcome with one error in `a.blood`.
+fn found(line: u64, column: u64, message: str) -> Outcome { .Checked { found: [("a.blood", problem(line, column, message))], unplaced: 0 } }
 
 test "saving asks for a check, and its errors show with their message" {
     provide { std.sys.MemFs } {
@@ -343,7 +341,7 @@ test "saving asks for a check, and its errors show with their message" {
         r.send(F8)
         assert r.app.editor.position() == (3, 1) && r.term.row(5) == " nu există ț"
         r.send(CTRL_S)
-        r.finish(2, .Checked { here: [], elsewhere: 0, first: .None })
+        r.finish(2, .Checked { found: [], unplaced: 0 })
         assert shows(r, "No errors") && r.term.row(2) == " 3 bad"
         r.send(SHIFT_F8)
         assert shows(r, "No errors to go to")
@@ -424,7 +422,7 @@ test "a newer request replaces a running check, and closing stops one" {
         let left = std.sync.Channel.into_vec(move results).len()
         let _ = std.sync.Channel.into_vec(move requests)
         std.r#test.TempDir.close(move dir)?
-        assert made && first is .Ok(.CheckDone { id: 2, outcome: .Checked { elsewhere: 0, .. } })
+        assert made && first is .Ok(.CheckDone { id: 2, outcome: .Checked { unplaced: 0, .. } })
         assert left == 0 && took < 20_000_000_000
     }
 }
@@ -541,7 +539,7 @@ test "goes to a line" {
 
 const CTRL_R: str = "\u{12}"
 const CTRL_SLASH: str = "\u{1f}"
-const CTRL_BACKSLASH: str = "\u{1c}"
+const ALT_M: str = "\u{1b}m"
 const TAB: str = "\t"
 
 test "replaces from the prompt" {
@@ -580,10 +578,10 @@ test "comments lines and follows brackets" {
         r.send("\u{1b}[47;5u")
         assert r.app.editor.text() == "f(ț)"
         r.app.editor.goto(1)
-        r.send(CTRL_BACKSLASH)
+        r.send(ALT_M)
         assert r.app.editor.position() == (1, 4)
         r.app.editor.goto(0)
-        r.send(CTRL_BACKSLASH)
+        r.send("\u{1b}[92;6u")
         assert shows(r, "No matching bracket")
         put("/a.txt", "x")?
         let r = open_rig("/a.txt")?
@@ -672,7 +670,8 @@ test "opens another file" {
         assert r.bar().starts_with(" Open: /b.blood")
         r.send("\r")
         assert r.bar().starts_with(" /b.blood ") && r.app.editor.text() == "fn ț() {}" && !r.app.modified()
-        assert terminal.cell_style(r.term.rt.grid, 3, 0).fg == stafr.DARK.keyword.to_term()
+        // Its tab is in the first row.
+        assert r.term.row(0) == " a ×  b.blood ×" && terminal.cell_style(r.term.rt.grid, 3, 1).fg == stafr.DARK.keyword.to_term()
         r.send("x$CTRL_S")
         assert disk("/b.blood")? == "xfn ț() {}" && disk("/a")? == "unu"
         // A path that can't be opened changes nothing, and a new one makes a new file.
@@ -682,45 +681,7 @@ test "opens another file" {
         r.send("$CTRL_O/b.blood\r")
         assert shows(r, "Already in")
         r.send("$CTRL_O/nou\r")
-        assert shows(r, "New file") && r.app.editor.text() == ""
-    }
-}
-
-test "opening another file asks about unsaved changes" {
-    provide { std.sys.MemFs } {
-        put("/a", "unu")?
-        put("/b", "doi")?
-        let r = open_rig("/a")?
-        r.send("x$CTRL_O/b\r")
-        assert shows(r, "Save changes before opening")
-        r.send(ESC)
-        assert r.app.editor.text() == "xunu" && disk("/a")? == "unu"
-        // A later save stays here.
-        r.send(CTRL_S)
-        assert r.app.file.name == "/a" && disk("/a")? == "xunu"
-        r.send("y$CTRL_O/b\r")
-        r.send("y")
-        assert r.app.editor.text() == "doi" && disk("/a")? == "xyunu"
-        r.send("z$CTRL_O/a\r")
-        r.send("n")
-        assert r.app.editor.text() == "xyunu" && disk("/b")? == "doi"
-        // If the file also changed on disk, that question comes first.
-        r.send("z")
-        put("/a", "alt")?
-        r.send("$CTRL_O/b\r")
-        r.send("y")
-        assert shows(r, "changed on disk")
-        r.send("n")
-        assert r.app.file.name == "/a" && disk("/a")? == "alt"
-        r.send(CTRL_S)
-        r.send("y")
-        assert r.app.file.name == "/a"
-        r.send("w")
-        put("/a", "alt")?
-        r.send("$CTRL_O/b\r")
-        r.send("y")
-        r.send("y")
-        assert r.app.file.name == "/b" && disk("/a")? != "alt"
+        assert shows(r, "New file") && r.app.editor.text() == "" && r.app.panes[0].docs.len() == 3
     }
 }
 
@@ -741,7 +702,7 @@ test "Tab finishes a path" {
 }
 
 fn there(path: str) -> Outcome {
-    .Checked { here: [], elsewhere: 1, first: .Some(Place { path: path.clone(), line: 2, column: 3 }) }
+    .Checked { found: [(path.clone(), problem(2, 3, "x"))], unplaced: 0 }
 }
 
 test "goes on to an error in another file, and checks that one" {
@@ -751,19 +712,28 @@ test "goes on to an error in another file, and checks that one" {
         r.finish(1, there("lost.blood"))
         r.send(F8)
         assert r.app.file.path == "/w/a.blood"
+        r.app.checking = "/w"
         r.finish(1, there("b.blood"))
         r.send(F8)
         assert r.app.file.path == "/w/b.blood" && r.app.editor.position() == (2, 3)
         assert r.app.request.take() == .Some(Request { id: 2, root: "/w", path: "b.blood" })
-        // The old check says nothing about this file.
-        r.finish(1, found(1, 1, "old"))
+        // An older check comes too late, and a check says something about each open file.
+        r.finish(1, there("b.blood"))
         assert r.app.editor.problem_count() == 0 && shows(r, "Checking")
+        r.finish(2, .Checked { found: [("a.blood", problem(1, 1, "ș")), ("b.blood", problem(2, 1, "ț"))], unplaced: 0 })
+        assert r.app.editor.problem_count() == 1 && shows(r, "2 errors, 1 in other files")
+        r.send(ALT_1)
+        assert r.app.file.path == "/w/a.blood" && r.app.editor.problem_count() == 1
+        r.send("\r$CTRL_S")
+        assert shows(r, "Checking")
         // Nor about one that isn't checked.
         r.send("$CTRL_O/notes.md\r")
-        r.finish(2, found(1, 1, "old"))
+        r.finish(3, found(1, 1, "new"))
         assert r.app.editor.problem_count() == 0
         r.send(F8)
         assert shows(r, "No errors to go to")
+        r.send(ALT_1)
+        assert r.app.editor.problem_count() == 1 && shows(r, "1 error")
     }
 }
 
@@ -862,11 +832,10 @@ test "Ctrl-P finds files in the project around the file" {
         assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}" && r.app.editor.caret() == 4
         r.send("$CTRL_P$ESC")
         assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}"
-        // Another one asks about them first.
+        // Another one leaves them in their tab.
         r.send("${CTRL_P}work\r")
-        assert shows(r, "Save changes before opening") && r.app.file.path == "/p/src/main.blood"
-        r.send("y")
-        assert r.app.file.path == "/p/workspace.blood" && disk("/p/src/main.blood")? == "fn xmain() {}"
+        assert r.app.file.path == "/p/workspace.blood" && r.app.panes[0].docs[0].modified
+        assert disk("/p/src/main.blood")? == "fn main() {}"
         // A folder opened by hand stays the project.
         r.send("$CTRL_O/p/src\r")
         assert r.app.tree.focused && r.app.tree.root == "/p/src" && r.app.file.path == "/p/workspace.blood"
@@ -964,13 +933,14 @@ test "unsaved text comes back after a crash" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         put("/a", "one\n")?
         let r = open_rig("/a")?
-        assert r.app.to_keep() is .None
+        assert r.app.to_keep().len() == 0
         r.app.keep_in = "/state/stafr"
-        assert r.app.to_keep() is .None
+        assert r.app.to_keep().len() == 0
         r.send("ș🛒")
-        let .Some(order) = r.app.to_keep() else { assert false; return }
-        assert r.app.to_keep() is .None
-        keep_all([order], "7")
+        let orders = r.app.to_keep()
+        assert orders.len() == 1
+        assert r.app.to_keep().len() == 0
+        keep_all(move orders, "7")
 
         let next = open_rig("/a")?
         next.app.keep_in = "/state/stafr"
@@ -988,13 +958,13 @@ test "unsaved text comes back after a crash" {
         assert names("/state/stafr") == 2
         next.send(CTRL_S)
         assert disk("/a")? == "ș🛒one\n" && names("/state/stafr") == 0
-        assert next.app.to_keep() is .None
+        assert next.app.to_keep().len() == 0
         next.app.look_for_copy()
         assert next.app.question is .None
     }
 }
 
-test "a copy goes when it is not wanted, saved, or another file is open" {
+test "a copy goes when it is not wanted or saved" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         put("/a", "one")?
         keep_all([.Text { path: "/a", text: "two" }], "7")
@@ -1015,6 +985,9 @@ test "a copy goes when it is not wanted, saved, or another file is open" {
 
         keep_all([.Text { path: "/a", text: "x" }, .Nothing], "7")
         assert names("/state/stafr") == 2
+        // Each file has its own.
+        keep_all([.Text { path: "/a", text: "x" }, .Text { path: "/c", text: "y" }, .Gone { path: "/a" }], "7")
+        assert names("/state/stafr") == 4 && find_copy("/state/stafr", "/c", "") is .Some(f) && f.text == "y"
     }
 }
 

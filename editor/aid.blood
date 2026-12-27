@@ -293,14 +293,19 @@ priv fn wrap_line(line: str, width: u64, mut out: Vec<str>) {
     out.push(row)
 }
 
-/// Draws a box of `rows` by `width` cells next to the caret: under it, or above it if there is no room.
+/// The cell of the caret on the screen.
+priv fn caret_on_screen(a: App) -> (u64, u64) {
+    let (x, y) = a.editor.caret_cell()
+    (a.text_area.x + x, a.text_area.y + y)
+}
+
+/// Draws a box of `rows` by `width` cells at `column`, next to the caret: under it, or above it if there is no room.
 priv fn beside_caret(mut v: tui.View<Msg>, key: str, a: App, column: u64, width: u64, rows: u64, room: u64, above: bool, body: (mut tui.View<Msg>) -> ()) {
-    let row = a.editor.caret_cell().1
+    let row = caret_on_screen(a).1
     let fits_under = row + 1 + rows <= room
     let y = if rows <= row && (above || !fits_under) { row - rows } else { row + 1 }
     let full = v.width().to_u64()
-    // The text may start next to the tree.
-    let x = std.num.min<u64>(a.tree_beside(full) + column, full - std.num.min<u64>(width, full))
+    let x = std.num.min<u64>(column, full - std.num.min<u64>(width, full))
     v.overlay(key, tui.Overlay {
         background: v.theme().overlay,
         width: tui.Sizing.fixed(width.to_u16()),
@@ -327,7 +332,7 @@ priv fn draw_info(mut v: tui.View<Msg>, a: App, full: u64, room: u64) {
     let lines: Vec<str> = []
     for line in a.aid.info { wrap_line(line, width - std.num.min<u64>(width, 2), mut lines) }
     let rows = std.num.min<u64>(lines.len(), std.num.min<u64>(room - 1, 12))
-    beside_caret(mut v, "info", a, 0, width, rows, room, false) { mut v =>
+    beside_caret(mut v, "info", a, a.text_area.x, width, rows, room, false) { mut v =>
         for i in 0..rows { v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1) }) { v => v.text_untrusted(lines[i]) } }
     }
 }
@@ -345,7 +350,7 @@ priv fn call_parts(call: auga.Help) -> (str, str, str) {
 
 priv fn draw_call(mut v: tui.View<Msg>, a: App, call: auga.Help, full: u64, room: u64) {
     let (before, active, after) = call_parts(call)
-    let (x, y) = a.editor.caret_cell()
+    let (x, y) = caret_on_screen(a)
     let all = cells(before) + cells(active) + cells(after) + 2
     // Too long: what is being written matters most.
     if all > full && active != "" { before = "…" }
@@ -369,7 +374,7 @@ priv fn detail_of(item: auga.Item) -> str {
 
 priv fn draw_offers(mut v: tui.View<Msg>, mut a: App, full: u64, room: u64) {
     let palette = stafr.palette_for<Msg>(v)
-    let (x, y) = a.editor.caret_cell()
+    let (x, y) = caret_on_screen(a)
     // As many as fit on the better side of the caret.
     let space = std.num.max<u64>(y, room - std.num.min<u64>(room, y + 1))
     let count = a.aid.offers.shown.len()

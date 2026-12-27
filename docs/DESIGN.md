@@ -205,13 +205,13 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 
 ## Opening another file
 
-- One file is open at a time. Opening another one asks about unsaved changes, and starts a new undo history.
+- It gets a tab, or goes to the one it has. See "Tabs and panes".
 - F8 goes to the first error in another file only when this file has none. Then that file is checked, so fixing, saving and pressing F8 goes through all of them.
-- Every open or save gets a new check number, also for files that aren't checked. So a late result never lands in the wrong file.
+- Every check gets a new number, and only the newest one counts. Its result goes to all open files of the same project, each compared with the text that was saved.
 
 ## Opening a folder
 
-- A project is only a folder to pick files from. One file is still open at a time, and errors still come from the workspace or package around that file.
+- A project is only a folder to pick files from. Errors still come from the workspace or package around that file.
 - `stafr FOLDER`, or `stafr` alone for the current folder, starts without a file. Until one opens, the list stays, so there is never text without a place to save it.
 - A folder that was opened by hand stays the project. Otherwise each Ctrl-P looks for the project around the current file.
 - Blood's `walk` package lists the files and follows `.gitignore`. Blood's `fuzzy` package ranks them. Without a query they are in alphabetical order.
@@ -259,7 +259,7 @@ Letters outside ASCII take longer: 0.2 s in `/usr/lib/python3`.
 - Every signal that ends the program did so at once, and the text was lost. `tui.run` puts the terminal back but tells the program nothing, and a trap or SIGKILL can't be caught at all. So the text is written while typing goes on, not at the end.
 - The file itself is never touched before Ctrl-S. The copy goes to the user's state folder, because one next to the file would show up in Git and in file lists.
 - A thread writes it: the first change at once, then the newest text once a second. The drawing thread only hands the text over.
-- Each running program has one copy, named after a hash of the file's path and its own id, and holds a lock with that id until it ends. The system frees the lock however the program ends. So a copy without a lock is left over, and the same file open in two terminals raises no false question.
+- Each running program has one copy of each file, named after a hash of the file's path and its own id, and holds a lock with that id until it ends. The system frees the lock however the program ends. So a copy without a lock is left over, and the same file open in two terminals raises no false question.
 - Bringing the text back is one undo step. The old copy stays until the text is saved or discarded, so a second crash loses nothing either.
 - Later is an answer too: Esc leaves the copy for the next time.
 - It is not flushed to the disk, so a power cut can lose it. Flushing every second would keep slow disks busy.
@@ -282,7 +282,6 @@ A pipe has no end to wait for, and a device may have none at all, so only regula
 - The list goes under the caret and the signature above it, so both fit. In the first line there is no row above, and the list wins.
 - Ctrl-Space falls back to words from the file, so the key is never useless in comments and strings.
 - Terminals differ in which function keys they pass on, so each but F1 has a second key with Alt. For declarations and uses, those are the ones of Emacs.
-- Going to another file with unsaved changes asks first, as anywhere else, because only one file is open.
 - Renaming is one undo step. The caret stays on its text.
 
 Release build on this project, 45 files and 6,539 lines, typical of three runs:
@@ -318,7 +317,25 @@ With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highl
 - Keys that would change the text do nothing while the tree has them, because nobody is looking at the caret.
 - A narrow terminal has no room for both, so there the tree covers the text.
 
+## Tabs and panes
+
+- `App` holds the file in use, so nearly all code works on one file as before. The others wait in their panes, and changing the tab swaps them. Swapping moves a few values and copies no text.
+- `tui` gives the focus to an input by its key and offers no way to set it. So the pane in use always has the same key, and the others are drawn as plain rows without an input.
+- The same file in two panes has two editors that are kept equal after each key. Each keeps its own caret, folds and undo. Sharing one text would need a widget that separates the text from the view, and `tui`'s input holds both. At 5 MB a key takes about 20 ms this way, instead of 9 ms.
+- Panes are a list: each starts a column or goes under the one before. That can't show every arrangement a tree of splits can, but it needs no more keys and no more code.
+- The row of tabs shows only when there are two tabs or panes, so a single file looks as it did.
+- Quitting goes through the files with changes. Discarding only marks one, so Esc at a later one still loses nothing.
+
+## Mouse
+
+- Drawing notes what is where, and a click looks there. So a click always means what is on the screen.
+- `tui` can turn the mouse on, but its input would place the caret by its own idea of the text. The widget computes the place from the rows that it drew, with tabs, folds and wide characters.
+- Scrolling leaves the caret where it is, so it can be out of sight. The next key brings it back.
+- A drag past the edge scrolls only while the mouse moves, because the program has no timer.
+- Without a row of tabs, the text starts in the first row of the screen, and nothing is above to drag to. There the wheel scrolls while the button is held.
+
 ## Keys
 
 - They follow VS Code and Zed. Without the Kitty protocol a terminal can't tell Ctrl-Shift-E from Ctrl-E or Ctrl-Enter from Enter, so the important ones have a second key.
+- Ctrl-W closes a tab, though shells delete a word with it. In the search box and other prompts it still does that, because they have no tab to close.
 - Ctrl-D would add a second caret there. Selecting only one more place would look the same and do something else, so it still copies the line.

@@ -148,7 +148,7 @@ test "F12 goes to a declaration in another file, and Alt-, comes back" {
     }
 }
 
-test "leaving unsaved changes for a declaration asks first" {
+test "going to a declaration and back keeps unsaved changes" {
     provide { std.sys.MemFs, std.sys.Env.Empty } {
         let r = open_shop()?
         let known = Knowledge.new()
@@ -157,9 +157,9 @@ test "leaving unsaved changes for a declaration asks first" {
         r.app.editor.goto_line(4, 21)
         r.send(F12)
         r.think(mut known)
-        assert r.app.file.path == "/shop/use.blood" && !(r.app.question is .None)
-        r.send("n")
         assert r.app.file.path == "/shop/line.blood"
+        r.send(ALT_COMMA)
+        assert r.app.file.path == "/shop/use.blood" && r.app.modified() && r.app.editor.position() == (4, 21)
     }
 }
 

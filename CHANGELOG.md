@@ -3,9 +3,20 @@
 ## Unreleased
 
 **The editor**
+- Opens each file in a tab, so opening another one no longer asks about unsaved changes. Ctrl-W closes a tab, and Ctrl-Page Down and Up go through them.
+- Splits the window: Ctrl-\ to the right, Alt-- down, and F6 goes to the next pane.
+- Uses the mouse: click, drag, double click and the wheel, and also tabs, the tree, lists and the edges between panes. The terminal's own selection now needs Shift, or Option on a Mac.
 - Finds text in all files of the project, with Ctrl-Shift-F, or Ctrl-F twice.
+- These keys have changed:
+
+| Now | Before | Does |
+|---|---|---|
+| Alt-Backspace | Ctrl-W, or Alt-Backspace as before | Delete the word before the caret |
+| Alt-M | Ctrl-\ | Go to the matching bracket |
 
 **The widget**
+- New: `press_at`, `drag_to`, `byte_at`, `in_gutter`, `scroll` and `scroll_sideways`, for the mouse.
+- New: `stafr.editor` has a last parameter `focused`, for drawing an editor without the focus, and `look_like` gives one editor the view of another.
 - New: `find_ranges` gives the matches in any text, as `search` finds them.
 
 ## 0.5.0

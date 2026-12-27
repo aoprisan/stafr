@@ -49,7 +49,7 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
-    let config = tui.RunConfig { mouse: false, title: "stafr" }
+    let config = tui.RunConfig { title: "stafr" }
     let rt = tui.Runtime.new<Msg>(80, 24, .Dark, terminal.caps_from_env(), config)
     let state = move app
     let wake = terminal.WakeChannel.open()
@@ -99,14 +99,14 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
                 action
             },
             { mut a, event, rx =>
+                a.mouse.now = std.sys.Clock.now()
                 let action = a.on_event(event, rx)
                 hand_over(mut a, requests, asks, lookups)
                 if a.to_clipboard.take() is .Some(text) {
                     if !copy_out(terminal.clip_seq_for(text, caps.mux)) { a.note = "Only copied for Ctrl-V here" }
                 }
                 // Leaving this way, the text is saved or not wanted. Any other end leaves the copy.
-                let keep: Option<Keep> = if action is .Quit { .Some(Keep.Nothing) } else { a.to_keep() }
-                if keep is .Some(order) { let _ = keeps.try_send(order) }
+                if action is .Quit { let _ = keeps.try_send(.Nothing) } else { for order in a.to_keep() { let _ = keeps.try_send(order.clone()) } }
                 action
             },
         )

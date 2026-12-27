@@ -5,7 +5,7 @@ namespace editor
 @derive(std.Eq, std.Show)
 pub struct Place { pub path: str, pub line: u64 = 1, pub column: u64 = 1 }
 
-/// Goes to a place in this file or another. Asks first if that would lose changes.
+/// Goes to a place in this file or another, which gets a tab if it isn't open in this pane.
 priv fn go_to(mut a: App, move to: Place) needs { std.sys.Fs } {
     let path = std.sys.Fs.resolve(to.path) ?? to.path
     if path == a.file.path {
@@ -14,27 +14,31 @@ priv fn go_to(mut a: App, move to: Place) needs { std.sys.Fs } {
         a.tree.focused = false
         return
     }
-    if a.modified() {
-        a.target = .Some(move to)
-        a.question = .Leave
+    if a.tab_with(a.pane, path) is .Some(at) {
+        let pane = a.pane
+        show_tab(mut a, pane, at)
+    } else if share_tab(mut a, path) {
+        a.tree.focused = false
+        now_here(mut a)
+    } else {
+        open_place(mut a, to)
         return
     }
-    open_place(mut a, to)
+    // The start is what a file opens at. One that is open keeps its caret then.
+    if to.line > 1 || to.column > 1 { a.editor.goto_line(to.line, to.column) }
 }
 
-/// Opens the file of a place instead of this one, which must have no changes to lose. Stays here if
-/// that fails.
+/// Opens the file of a place in a new tab. Stays here if that fails.
 priv fn open_place(mut a: App, to: Place) needs { std.sys.Fs } {
     match move open_file(to.path) {
         .Ok((file, text)) => {
-            a.note = if file.is_new() { "New file" } else { "" }
-            a.editor = stafr.Editor.new(text.clone(), colours_for(file.language()))
-            a.editor.goto_line(to.line, to.column)
-            a.file = move file
-            a.saved = move text
-            forget_aid(mut a)
+            let new = file.is_new()
+            let e = stafr.Editor.new(text.clone(), colours_for(file.language()))
+            e.goto_line(to.line, to.column)
+            add_tab(mut a, Doc { file: move file, editor: move e, saved: move text })
+            a.note = if new { "New file" } else { "" }
             a.tree.focused = false
-            follow_file(mut a)
+            now_here(mut a)
             want_check(mut a)
             a.look_for_copy()
         },

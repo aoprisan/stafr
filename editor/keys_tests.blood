@@ -80,7 +80,7 @@ test "F3 finds again, and Ctrl-H replaces" {
 test "Ctrl-N names a new file, and Alt-N and Alt-P go through the errors" {
     provide { std.sys.MemFs } {
         let r = open_checked("a\nb\nc\n")?
-        r.finish(1, .Checked { here: [problem(1, 1, "x"), problem(3, 1, "y")], elsewhere: 0, first: .None })
+        r.finish(1, .Checked { found: [("a.blood", problem(1, 1, "x")), ("a.blood", problem(3, 1, "y"))], unplaced: 0 })
         r.send("\u{1b}n")
         assert r.app.editor.position().0 == 3
         r.send("\u{1b}p")

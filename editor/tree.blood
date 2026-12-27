@@ -24,6 +24,10 @@ pub struct Tree {
     /// The chosen one, as an index into `rows`, and the first one on screen.
     pub chosen: u64 = 0
     priv top: u64 = 0
+    /// Scrolled with the mouse, so the chosen one may be out of sight.
+    priv away: bool = false
+    /// Its width, if it was dragged to one.
+    pub wide: Option<u64> = .None
     /// Rows on screen when last drawn.
     priv page: u64 = 1
 }
@@ -66,6 +70,7 @@ priv fn Tree.read(mut t: Tree, root: str) needs { std.sys.Fs } {
 /// Finds out which nodes show, and chooses the one at `chosen`, or else the closest folder around it.
 pub fn Tree.lay_out(mut t: Tree, chosen: str) {
     t.rows.clear()
+    t.away = false
     t.chosen = 0
     let closed: Option<str> = .None
     for i in 0..t.nodes.len() {
@@ -110,7 +115,15 @@ priv fn Tree.set_open(mut t: Tree, open: bool) {
 /// Moves the choice, stopping at both ends.
 priv fn Tree.step(mut t: Tree, by: u64, down: bool) {
     if t.rows.len() == 0 { return }
+    t.away = false
     t.chosen = if down { std.num.min<u64>(t.chosen + by, t.rows.len() - 1) } else if t.chosen > by { t.chosen - by } else { 0 }
+}
+
+/// Scrolls without changing the choice.
+priv fn turn_tree(mut t: Tree, by: u64, down: bool) {
+    t.away = true
+    // Drawing never leaves empty rows at the end.
+    t.top = if down { t.top + by } else { t.top.saturating_sub(by) }
 }
 
 /// Shows the tree with the open file chosen, and sends the keys there.
@@ -234,6 +247,7 @@ pub fn App.tree_width(a: App, width: u64) -> u64 {
     if a.file.is_none() { return width }
     if !a.tree.shown { return 0 }
     if width < TREE_LEAST + TEXT_LEAST { return if a.tree.focused { width } else { 0 } }
+    if a.tree.wide is .Some(w) { return std.num.max<u64>(TREE_LEAST / 2, std.num.min<u64>(w, width - TEXT_LEAST)) }
     std.num.max<u64>(TREE_LEAST, std.num.min<u64>(width / 4, TREE_MOST))
 }
 
@@ -255,8 +269,8 @@ priv fn draw_tree(mut v: tui.View<Msg>, mut t: Tree, file: str, focused: bool, w
     let palette = stafr.palette_for<Msg>(v)
     let here = t.below_root(file)
     t.page = std.num.max<u64>(height, 2) - 1
-    if t.chosen < t.top { t.top = t.chosen }
-    if t.chosen >= t.top + t.page { t.top = t.chosen + 1 - t.page }
+    if t.chosen < t.top && !t.away { t.top = t.chosen }
+    if !t.away && t.chosen >= t.top + t.page { t.top = t.chosen + 1 - t.page }
     // Without empty rows at the end while there is more above.
     t.top = std.num.min<u64>(t.top, t.rows.len() - std.num.min<u64>(t.rows.len(), t.page))
     v.overlay("tree", tui.Overlay {

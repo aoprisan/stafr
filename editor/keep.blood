@@ -1,6 +1,6 @@
 /// A copy of unsaved text, so that a crash, a closed terminal or a lost connection doesn't take it.
 ///
-/// Each running program has one copy at most, in a file of its own, and holds a lock as long as it runs.
+/// Each running program has one copy of each file at most, and holds one lock as long as it runs.
 /// So a copy whose lock is free belongs to a program that ended without cleaning up.
 namespace editor
 
@@ -10,7 +10,9 @@ pub const KEEP_NS: u64 = 1_000_000_000
 /// What should be kept from now on.
 pub enum Keep {
     Text { path: str, text: str }
-    /// Everything is saved, or was thrown away.
+    /// The file at `path` is saved, or its changes were thrown away.
+    Gone { path: str }
+    /// Everything is.
     Nothing
 }
 
@@ -38,7 +40,7 @@ priv fn copy_prefix(path: str) -> str {
 }
 
 /// Keeps what `orders` asks for, until the channel closes. `id` names this program among all that run.
-/// A copy stays behind only if the last order was to keep one. `report` hears why that failed, once.
+/// A copy stays behind unless a later order says that it may go. `report` hears why that failed, once.
 pub fn serve_keeps(orders: std.sync.Channel<Keep>, folder: str, id: str, gap_ns: u64, report: |str| -> ()) needs { std.sys.Fs, std.sys.Clock } {
     // The folder is only made once there is something to keep.
     let first = loop {
@@ -51,37 +53,53 @@ pub fn serve_keeps(orders: std.sync.Channel<Keep>, folder: str, id: str, gap_ns:
             loop { let _ = orders.recv() catch { std.sync.ChannelClosed { .. } => return } }
         }
     }
-    let written = keep_newest(orders, move first, folder, id, gap_ns, report)
-    if written == "" { remove_quietly(lock_file(folder, id)) }
+    if !keep_newest(orders, move first, folder, id, gap_ns, report) { remove_quietly(lock_file(folder, id)) }
     std.sys.Fs.Lock.release(move lock)
 }
 
-/// Carries out the orders, and gives the file that is left at the end, or "".
-priv fn keep_newest(orders: std.sync.Channel<Keep>, move first: Keep, folder: str, id: str, gap_ns: u64, report: |str| -> ()) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let written = ""
+/// Carries out the orders. Returns whether any copy is left at the end.
+priv fn keep_newest(orders: std.sync.Channel<Keep>, move first: Keep, folder: str, id: str, gap_ns: u64, report: |str| -> ()) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    // The files with copies, and the texts to write next.
+    let written: Vec<str> = []
+    let waiting: Vec<(str, str)> = []
     let reported = false
     let next_write = 0u64
-    let pending: Option<Keep> = .Some(first)
+    let next: Option<Keep> = .Some(first)
     loop {
-        let order = if pending.take() is .Some(one) { one } else { orders.recv() catch { std.sync.ChannelClosed { .. } => return written } }
-        // Only the newest one matters.
-        while orders.len() > 0 { if orders.try_recv() is .Ok(newer) { order = newer } }
-        let .Text { path, text } = order else {
-            if written != "" { remove_quietly(written); written = "" }
-            continue
+        let order = if next.take() is .Some(one) { one } else { orders.recv() catch { std.sync.ChannelClosed { .. } => return written.len() > 0 } }
+        loop {
+            // Of each file, only the newest one matters.
+            match order {
+                .Text { path, text } => { waiting.retain { w => w.0 != path }; waiting.push((path.clone(), text.clone())) },
+                .Gone { path } => {
+                    waiting.retain { w => w.0 != path }
+                    let file = std.path.join(folder, "${copy_prefix(path)}$id")
+                    if written.contains(file) { remove_quietly(file); written.retain { f => f != file } }
+                },
+                .Nothing => {
+                    waiting.clear()
+                    for file in written { remove_quietly(file) }
+                    written.clear()
+                },
+            }
+            if orders.len() == 0 { break }
+            let .Ok(newer) = orders.try_recv() else { break }
+            order = newer
         }
+        if waiting.len() == 0 { continue }
         // While someone types, once in a while is enough.
         let wait = next_write.saturating_sub(std.sys.Clock.now())
-        if wait > 0 && orders.recv_timeout(wait) is .Ok(newer) { pending = .Some(newer); continue }
-        let file = std.path.join(folder, "${copy_prefix(path)}$id")
-        try {
-            write_private(file, std.json.encode<Copied>(Copied { path, text }))?
-            // Of the file that was open before.
-            if written != "" && written != file { remove_quietly(written) }
-            written = file
-        } catch {
-            std.sys.IoError { kind, .. } => { if !reported { reported = true; report(kind.message()) } }
+        if wait > 0 && orders.recv_timeout(wait) is .Ok(newer) { next = .Some(newer); continue }
+        for (path, text) in waiting {
+            let file = std.path.join(folder, "${copy_prefix(path)}$id")
+            try {
+                write_private(file, std.json.encode<Copied>(Copied { path: path.clone(), text: text.clone() }))?
+                if !written.contains(file) { written.push(file) }
+            } catch {
+                std.sys.IoError { kind, .. } => { if !reported { reported = true; report(kind.message()) } }
+            }
         }
+        waiting.clear()
         next_write = std.sys.Clock.now().saturating_add(gap_ns)
     }
 }

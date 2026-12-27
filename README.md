@@ -99,6 +99,7 @@ What you can call on an `Editor`:
 |---|---|
 | Text | `text`, `revision`, `set_text`, `insert`, `replace_ranges`, `paste`, `line_count` |
 | Caret | `caret`, `position`, `caret_cell`, `goto`, `goto_line` |
+| Mouse | `press_at`, `drag_to`, `byte_at`, `in_gutter`, `scroll`, `scroll_sideways` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
 | Words | `complete` |
 | Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines`, `select_lines`, `delete_lines`, `open_line`, `new_line` |
@@ -106,12 +107,15 @@ What you can call on an `Editor`:
 | Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `find_ranges`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
 | Keys | `handle_key` |
+| A second view | `look_like` |
 
 - **Unsaved text:** keeping it safe is up to your program. `revision()` changes with the text, so you can tell cheaply whether there is something new to store. [editor/keep.blood](editor/keep.blood) shows one way.
 - **Hiding lines:** the first line of a block stays and says how many are hidden. `toggle_lines` finds the block by its brackets, or else by its indent, so it needs to know nothing of the language. For other blocks, call `hide_lines`. Going to a hidden place shows it.
 - **Clipboard:** the widget doesn't touch it. Your program binds the keys and passes on `selected_text()` or `cut()`.
+- **Mouse:** the example leaves it to the terminal. To use it, set `mouse: true` and pass on the presses, drags and scrolling, in cells from the widget's corner. [editor/mouse.blood](editor/mouse.blood) shows how.
+- **More than one editor:** only one can have `tui`'s focus. Draw the others with `focused: false`, the last parameter of `stafr.editor`.
 - **Colours for a language:** implement `Highlighter`, as the example does. `line` gets one line and returns the state for the next one. [editor/colours.blood](editor/colours.blood) wraps Blood's own `syntax` package this way. For no colours, pass `stafr.Plain {}`.
-- **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` as the last argument of `stafr.editor`.
+- **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` to `stafr.editor` after the size.
 
 To add it to your project, for Blood 0.0.23, put this in `package.blood` and run `blood pkg lock`:
 
@@ -139,7 +143,21 @@ Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the s
 | Ctrl-O | Open another file, or a folder. Tab finishes the name. |
 | Ctrl-N | Start a new file |
 | Alt-L | Load the file from disk again. Undo brings your text back. |
-| Ctrl-Q | Quit. Asks first if there are unsaved changes. |
+| Ctrl-Q | Quit. Asks first about each file with unsaved changes. |
+
+**Tabs and panes**
+
+| Key | Does |
+|---|---|
+| Ctrl-W | Close the tab. Asks first if there are unsaved changes. |
+| Alt-Shift-T or Ctrl-Shift-T* | Open the tab again that was closed last |
+| Ctrl-Page Down, Ctrl-Page Up | Next or previous tab |
+| Ctrl-Tab* | The tab used before this one |
+| Alt-1 to Alt-9 | Go to a tab by its place |
+| Ctrl-\ | Split to the right |
+| Alt-- | Split down |
+| F6, Shift-F6 | Next or previous pane |
+| Ctrl-1 to Ctrl-9* | Go to a pane by its place |
 
 **Editing**
 
@@ -157,7 +175,8 @@ Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the s
 | Ctrl-Shift-K* | Delete the line, or the selected lines |
 | Ctrl-Enter*, Ctrl-Shift-Enter* | Start a line below or above |
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
-| Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end. Alt-Backspace deletes the word too. |
+| Alt-Backspace or Ctrl-Backspace* | Delete the word before the caret |
+| Ctrl-U, Ctrl-K | Delete to the start of the line, or to its end |
 | Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
 
 **Finding and moving**
@@ -169,7 +188,7 @@ Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the s
 | F3, Shift-F3 | Next or previous match, also after closing the search |
 | Ctrl-R or Ctrl-H | Find and replace. Tab moves between the two rows. In the second, Enter replaces the selected match. Ctrl-R again replaces all of them. |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
-| Ctrl-\ | Go to the matching bracket |
+| Alt-M or Ctrl-Shift-\* | Go to the matching bracket |
 | F8 or Alt-N | Next error. If this file has none, goes to the first one in another file. |
 | Shift-F8 or Alt-P | Previous error |
 | Home, End | Start or end of the line |
@@ -192,9 +211,32 @@ Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the s
 | F2 or Alt-R | Rename the local at the caret |
 | Ctrl-T, F4 or Alt-S | List what the project declares, this file first. Ctrl-Shift-O* too. |
 
-These differ from VS Code and Zed: Ctrl-D copies the line, because there is only one caret, and Ctrl-W deletes a word, because there are no tabs. Many terminals send Ctrl-H for Backspace, so Ctrl-R is the safer one.
+This differs from VS Code and Zed: Ctrl-D copies the line, because there is only one caret. Many terminals send Ctrl-H for Backspace, so Ctrl-R is the safer one.
 
 Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not every terminal allows it, and tmux needs `set -g allow-passthrough on`. Ctrl-V pastes what you last copied in `stafr`. For text from other programs, use your terminal's own paste key.
+
+## Tabs and panes
+
+Each file opens in a tab. The tabs show once there are two, with `●` for unsaved changes. Files with the same name show their folder too.
+
+A new pane starts with the file you are in. The same file can be open in several panes: changes show in all of them, but each has its own place and its own undo. Closing the last tab of a pane closes the pane. If the terminal is too small for all panes, only the one in use shows.
+
+## Mouse
+
+| Mouse | Does |
+|---|---|
+| Click | Move the caret, also in another pane |
+| Drag | Select. Past the edge it scrolls, and so does the wheel while you hold the button. |
+| Double click, triple click | Select the word or the line. Dragging then adds whole ones. |
+| Click or drag on the line numbers | Select lines |
+| Shift-click | Select up to there |
+| Ctrl-click or Alt-click | Go to where the name is declared |
+| Wheel | Scroll what is under the pointer. With Shift, sideways. |
+| Click a tab, its `×`, or with the middle button | Show it, or close it |
+| Click in the tree or a list | Open that file or folder, or go there |
+| Drag the line between panes, a lower pane's row of tabs, or the tree's edge | Change the size |
+
+While `stafr` runs, the terminal's own selection needs a key held while you drag: Shift in most terminals, Option in iTerm2 and Terminal on a Mac.
 
 ## Help with Blood code
 
@@ -222,11 +264,11 @@ The tree stays next to the text, with the open file in bold, until Ctrl-B hides 
 
 If you started with a file instead, the tree, Ctrl-P and Ctrl-Shift-F use the Blood workspace or package around it, or else its Git repository, or else its folder. Ctrl-O with a folder changes the project.
 
-Both leave out hidden files and those that Git ignores, and stop at 20,000 files. One file is open at a time.
+Both leave out hidden files and those that Git ignores, and stop at 20,000 files.
 
 ## Unsaved text
 
-While a file has unsaved changes, `stafr` keeps a copy of the text, at most a second old. If the program or the terminal is killed, or the connection is lost, opening the file again offers to bring it back. Saving or discarding the changes deletes the copy.
+While files have unsaved changes, `stafr` keeps a copy of each text, at most a second old. If the program or the terminal is killed, or the connection is lost, opening such a file again offers to bring it back. Saving or discarding the changes deletes its copy.
 
 The copies are in `~/.local/state/stafr`, or `$XDG_STATE_HOME/stafr`, and only you can read them. A power cut can still lose the last ones.
 
