@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+A project tree, and the keys of VS Code and Zed. Still for Blood 0.0.23.
 
 **The editor**
 - Shows the project as a tree next to the text. `stafr` with a folder, or alone, starts there. Ctrl-Shift-E or Ctrl-E goes to it and back, and Ctrl-B hides it.
