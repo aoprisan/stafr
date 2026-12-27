@@ -213,9 +213,9 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 
 - A project is only a folder to pick files from. One file is still open at a time, and errors still come from the workspace or package around that file.
 - `stafr FOLDER`, or `stafr` alone for the current folder, starts without a file. Until one opens, the list stays, so there is never text without a place to save it.
-- A folder that was opened by hand stays the project. Otherwise each Ctrl-T looks for the project around the current file.
+- A folder that was opened by hand stays the project. Otherwise each Ctrl-P looks for the project around the current file.
 - Blood's `walk` package lists the files and follows `.gitignore`. Blood's `fuzzy` package ranks them. Without a query they are in alphabetical order.
-- Each Ctrl-T lists the folder again, so new files show up. This runs on the drawing thread. It stops at 20,000 files or 100,000 entries.
+- Each Ctrl-P lists the folder again, so new files show up. This runs on the drawing thread. It stops at 20,000 files or 100,000 entries.
 - Links to files are listed. Links to folders aren't followed, but one can be opened as the project.
 - The status bar cuts long paths at the start, because the end has the file's name.
 
@@ -229,11 +229,11 @@ Release build, typical of three runs, with the disk cache warm. The first listin
 
 ## Loading the file again
 
-- When the file changed on disk, the question at saving also offers to load it. Ctrl-L does the same at any time.
+- When the file changed on disk, the question at saving also offers to load it. Alt-L does the same at any time.
 - It never asks about unsaved changes, because it is one undo step: Ctrl-Z brings the old text back, and saving that overwrites the file without asking again.
 - Only the lines that differ are replaced. So the caret stays at its text, also when lines were added above it.
 - If the file is gone or isn't readable text, nothing changes.
-- The program doesn't watch the file. It notices a change at the next save or Ctrl-L.
+- The program doesn't watch the file. It notices a change at the next save or Alt-L.
 
 ## Unsaved text
 
