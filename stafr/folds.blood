@@ -1,0 +1,282 @@
+/// Hiding lines, such as the body of a function, under the line above them.
+namespace stafr
+
+/// The rows `head + 1..last + 1` are hidden, and row `head` shows how many.
+@derive(std.Eq, std.Show, Copy)
+priv struct Fold { head: u64, last: u64 }
+
+priv fn hides(f: Fold, row: u64) -> bool { f.head < row && row <= f.last }
+
+/// The outermost fold that hides `row`.
+priv fn fold_over(folds: Vec<Fold>, row: u64) -> Option<Fold> {
+    // In order of heads, and one is inside another or apart from it, so the first one is outermost.
+    for f in folds {
+        if f.head >= row { break }
+        if hides(f, row) { return .Some(f) }
+    }
+    .None
+}
+
+/// The last row that belongs to `row`: what is hidden under it, or itself.
+priv fn fold_end(folds: Vec<Fold>, row: u64) -> u64 {
+    for f in folds { if f.head == row { return f.last } }
+    row
+}
+
+/// The rows on screen before and after a visible one, if there are any.
+priv fn row_above(folds: Vec<Fold>, row: u64) -> Option<u64> {
+    if row == 0 { return .None }
+    if fold_over(folds, row - 1) is .Some(f) { .Some(f.head) } else { .Some(row - 1) }
+}
+
+priv fn row_below(folds: Vec<Fold>, row: u64, count: u64) -> Option<u64> {
+    let next = fold_end(folds, row) + 1
+    if next < count { .Some(next) } else { .None }
+}
+
+/// Adds a fold. One that it overlaps in part, or that has the same head, becomes one with it.
+priv fn add_fold(mut folds: Vec<Fold>, new: Fold) {
+    let f = new
+    loop {
+        let grown = f
+        for g in folds {
+            let (upper, lower) = if g.head < grown.head { (g, grown) } else { (grown, g) }
+            let crosses = lower.head <= upper.last && lower.last > upper.last
+            if crosses || g.head == grown.head { grown = Fold { head: upper.head, last: std.num.max<u64>(g.last, grown.last) } }
+        }
+        if grown == f { break }
+        f = grown
+    }
+    let out: Vec<Fold> = []
+    let added = false
+    for g in folds {
+        if g.head == f.head { continue }
+        if g.head > f.head && !added { out.push(f); added = true }
+        out.push(g)
+    }
+    if !added { out.push(f) }
+    folds = move out
+}
+
+/// Keeps the folds on their lines after an edit `c` of `old`, whose lines start at `starts`, into
+/// `new`. An edit that adds or removes lines opens the folds it touches. With `strict`, any edit does,
+/// except one in the line that still shows.
+priv fn follow_folds(mut folds: Vec<Fold>, old: str, starts: Vec<u64>, new: str, c: Change, strict: bool) {
+    if folds.len() == 0 { return }
+    // Some edits replace whole lines to change a word in them.
+    let small = change_between(old[c.at..c.at + c.deleted], new[c.at..c.at + c.inserted])
+    let at = c.at + small.at
+    let until = at + small.deleted
+    let removed = line_breaks(old[at..until])
+    let added = line_breaks(new[at..at + small.inserted])
+    if removed == added && !strict { return }
+    let first = row_of(starts, at)
+    let last = row_of(starts, until)
+    let kept: Vec<Fold> = []
+    for f in folds {
+        if f.last < first { kept.push(f); continue }
+        // A line break at the end of the line above would come between it and what it hides.
+        let in_head = f.head == last && (added == 0 || until < line_end(old, starts, f.head))
+        if f.head > last || in_head { kept.push(Fold { head: f.head + added - removed, last: f.last + added - removed }) }
+    }
+    folds = move kept
+}
+
+priv fn line_breaks(text: str) -> u64 {
+    let count = 0u64
+    let bytes: [u8] = text
+    for b in bytes { if b == '\n' { count += 1 } }
+    count
+}
+
+/// Opens every fold that hides the caret.
+priv fn reveal_caret<H: Highlighter>(mut e: Editor<H>) {
+    if e.folds.len() == 0 { return }
+    let row = caret_row(e)
+    if fold_over(e.folds, row) is .None { return }
+    let kept: Vec<Fold> = []
+    for f in e.folds { if !hides(f, row) { kept.push(f) } }
+    e.folds = move kept
+}
+
+/// The last place for the caret in a row. It can't stand inside `\r\n`.
+priv fn caret_end<H: Highlighter>(e: Editor<H>, row: u64) -> u64 {
+    let to = line_end(e.text, e.starts, row)
+    if to < e.text.len() && to > e.starts[row] && e.text.byte(to - 1) == '\r' { to - 1 } else { to }
+}
+
+/// Folds, and brings the caret and the selection out of what is hidden now.
+priv fn fold_rows<H: Highlighter>(mut e: Editor<H>, f: Fold) {
+    add_fold(mut e.folds, f)
+    leave_folds(mut e)
+}
+
+priv fn leave_folds<H: Highlighter>(mut e: Editor<H>) {
+    if e.anchor is .Some(a) && fold_over(e.folds, row_of(e.starts, a)) is .Some(_) { e.anchor = .None }
+    if fold_over(e.folds, caret_row(e)) is .Some(over) { e.goto(caret_end(e, over.head)) }
+}
+
+/// Hides the lines after `first` up to `last`, counted from 1. Line `first` stays and shows how many
+/// are hidden. Returns false if there is nothing to hide.
+///
+/// Moving the caret into hidden lines shows them again, as finding text or going to a line does. An
+/// edit that adds or removes lines among them does too.
+pub fn Editor.hide_lines<H: Highlighter>(mut e: Editor<H>, first: u64, last: u64) -> bool {
+    let end = std.num.min<u64>(last, e.starts.len())
+    if first == 0 || end <= first { return false }
+    fold_rows(mut e, Fold { head: first - 1, last: end - 1 })
+    true
+}
+
+/// Shows the lines hidden under `line` again. Returns false if there are none.
+pub fn Editor.show_lines<H: Highlighter>(mut e: Editor<H>, line: u64) -> bool {
+    let before = e.folds.len()
+    let kept: Vec<Fold> = []
+    for f in e.folds { if f.head + 1 != line { kept.push(f) } }
+    e.folds = move kept
+    e.folds.len() < before
+}
+
+/// Shows all lines.
+pub fn Editor.show_all_lines<H: Highlighter>(mut e: Editor<H>) { e.folds.clear() }
+
+/// Whether `line`, counted from 1, is hidden.
+pub fn Editor.is_hidden<H: Highlighter>(e: Editor<H>, line: u64) -> bool { line > 0 && fold_over(e.folds, line - 1) is .Some(_) }
+
+/// How many lines are hidden.
+pub fn Editor.hidden_count<H: Highlighter>(e: Editor<H>) -> u64 {
+    let count = 0u64
+    let done = 0u64
+    for f in e.folds {
+        // One inside another is counted with it.
+        if f.last > done || count == 0 { count += f.last - f.head; done = f.last }
+    }
+    count
+}
+
+/// Shows what is hidden under the caret's line. If nothing is, hides the selected lines but the
+/// first, or else the block that the caret is in. A block is what is between two brackets, or without
+/// brackets, the lines indented further than the one above. Returns false if there is none.
+pub fn Editor.toggle_lines<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let (first, last) = chosen_rows(e)
+    if e.show_lines(first + 1) { return true }
+    if e.selection() is .Some(_) && last > first { return e.hide_lines(first + 1, last + 1) }
+    let row = caret_row(e)
+    let block = bracket_block(mut e, row)
+    if block is .None { block = indent_block(e, row) }
+    let .Some(f) = block else { return false }
+    fold_rows(mut e, f)
+    true
+}
+
+/// Hides every block that isn't inside another. Returns how many there were.
+pub fn Editor.hide_blocks<H: Highlighter>(mut e: Editor<H>) -> u64 {
+    let found: Vec<Fold> = []
+    let open: Vec<(u8, u64)> = []
+    for row in 0..e.starts.len() {
+        mark_line(mut e.colours, e.text, e.starts, row, mut e.marks)
+        for m in e.marks {
+            if m.kind is .String | .Comment { continue }
+            for i in e.starts[row] + m.start..e.starts[row] + m.end {
+                let b = e.text.byte(i)
+                let .Some((other, opens)) = partner(b) else { continue }
+                if opens { open.push((other, row)); continue }
+                // One without a partner is a mistake in the code.
+                if open.len() == 0 || open[open.len() - 1].0 != b { continue }
+                let head = open[open.len() - 1].1
+                open.truncate(open.len() - 1)
+                if open.len() == 0 && block_between(e, head, row) is .Some(f) { join_block(mut found, f) }
+            }
+        }
+    }
+    if found.len() == 0 {
+        let row = 0u64
+        while row < e.starts.len() {
+            if indented_below(e, row) is .Some(f) { found.push(f); row = f.last }
+            row += 1
+        }
+    }
+    e.folds = found.clone()
+    leave_folds(mut e)
+    found.len()
+}
+
+/// Adds the next block of a text. One that starts in the last line of the one before goes on with it.
+priv fn join_block(mut found: Vec<Fold>, f: Fold) {
+    let n = found.len()
+    if n > 0 && f.head <= found[n - 1].last { found[n - 1].last = std.num.max<u64>(found[n - 1].last, f.last) } else { found.push(f) }
+}
+
+/// What to hide of a block with brackets in rows `head` and `end`. A last line that starts with the
+/// bracket stays.
+priv fn block_between<H: Highlighter>(e: Editor<H>, head: u64, end: u64) -> Option<Fold> {
+    let at = code_start(e, end)
+    let closes = at < line_end(e.text, e.starts, end) && partner(e.text.byte(at)) is .Some((_, false))
+    let last = if closes && end > 0 { end - 1 } else { end }
+    if last > head { .Some(Fold { head, last }) } else { .None }
+}
+
+/// The block with brackets that starts in `row`, or ends there, or else is around it.
+priv fn bracket_block<H: Highlighter>(mut e: Editor<H>, row: u64) -> Option<Fold> {
+    // Those of blocks that end before the one we look for.
+    let depth = 0u64
+    let own = true
+    for back in 0..row + 1 {
+        let r = row - back
+        mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
+        for k in 0..e.marks.len() {
+            let m = e.marks[e.marks.len() - 1 - k]
+            if m.kind is .String | .Comment { continue }
+            for j in 0..m.end - m.start {
+                let at = e.starts[r] + m.end - 1 - j
+                let .Some((other, opens)) = partner(e.text.byte(at)) else { continue }
+                if !opens { depth += 1; continue }
+                if depth > 0 { depth -= 1; continue }
+                let rows = e.starts.len()
+                let .Some(end) = other_bracket(mut e, r, at, other, true, rows) else { return .None }
+                if block_between(e, r, row_of(e.starts, end)) is .Some(f) { return .Some(f) }
+                // Nothing to hide in this one, so go on with the one around it.
+                mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
+            }
+        }
+        // In a line that only ends a block, that is the one meant.
+        if own && depth > 0 { depth -= 1 }
+        own = false
+    }
+    .None
+}
+
+/// The indented lines below `row`, or else those that it is one of.
+priv fn indent_block<H: Highlighter>(e: Editor<H>, row: u64) -> Option<Fold> {
+    if indented_below(e, row) is .Some(f) { return .Some(f) }
+    let r = row
+    // An empty line belongs to what is above it.
+    while r > 0 && is_blank(e, r) { r -= 1 }
+    let depth = code_start(e, r) - e.starts[r]
+    while r > 0 {
+        r -= 1
+        if !is_blank(e, r) && code_start(e, r) - e.starts[r] < depth {
+            return if indented_below(e, r) is .Some(f) && hides(f, row) { .Some(f) } else { .None }
+        }
+    }
+    .None
+}
+
+priv fn indented_below<H: Highlighter>(e: Editor<H>, head: u64) -> Option<Fold> {
+    if is_blank(e, head) { return .None }
+    let depth = code_start(e, head) - e.starts[head]
+    let last = head
+    for r in head + 1..e.starts.len() {
+        if is_blank(e, r) { continue }
+        if code_start(e, r) - e.starts[r] <= depth { break }
+        last = r
+    }
+    if last > head { .Some(Fold { head, last }) } else { .None }
+}
+
+/// Whether a row, or one that is hidden under it, has a problem.
+priv fn shows_problem<H: Highlighter>(e: Editor<H>, row: u64) -> bool {
+    let to = line_end(e.text, e.starts, fold_end(e.folds, row))
+    for s in e.spots { if touches(s, e.starts[row], to) { return true } }
+    false
+}

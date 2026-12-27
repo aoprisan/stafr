@@ -26,6 +26,8 @@ pub struct Editor<H> {
     /// Reported problems, by position.
     priv spots: Vec<Spot> = []
     priv steps: Steps = Steps {}
+    /// Hidden lines, in order of the rows that they are under. One is inside another or apart from it.
+    priv folds: Vec<Fold> = []
     priv query: str = ""
     priv matches: Vec<Range> = []
     /// First visible row and cell.
@@ -34,7 +36,8 @@ pub struct Editor<H> {
     /// Rows shown by the last draw, for Page Up and Page Down.
     priv page: u64 = 1
     priv method: ui.tokens.WidthMethod = .Unicode
-    /// Scratch buffers for drawing.
+    /// Scratch buffers for drawing. `rows` are the lines on screen.
+    priv rows: Vec<u64> = []
     priv marks: Vec<Mark> = []
     priv runs: Vec<Run> = []
     /// The brackets to mark in this draw.
@@ -149,7 +152,7 @@ priv fn sync<H: Highlighter>(mut e: Editor<H>, typing: Typing = .Other) {
 }
 
 /// Updates everything derived from the text.
-priv fn refresh<H: Highlighter>(mut e: Editor<H>) {
+priv fn refresh<H: Highlighter>(mut e: Editor<H>, undoing: bool = false) {
     let rev = e.input.rev()
     let edit = e.input.take_last_edit()
     let text = e.input.text()
@@ -160,6 +163,7 @@ priv fn refresh<H: Highlighter>(mut e: Editor<H>) {
     }
     forget_after(mut e.colours, row_of(e.starts, change.at))
     follow_edit(mut e.spots, e.text, text, change)
+    follow_folds(mut e.folds, e.text, e.starts, text, change, undoing)
     e.text = move text
     e.rev = rev
     e.anchor = .None
@@ -192,6 +196,7 @@ priv fn Editor.move_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
         for _i in row..target { e.press(terminal.KEY_DOWN) }
     }
     while e.caret() < want { e.press(terminal.KEY_RIGHT) }
+    reveal_caret(mut e)
 }
 
 priv fn Editor.press<H: Highlighter>(mut e: Editor<H>, code: u32) {
@@ -229,6 +234,7 @@ pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) ->
     } else {
         e.edit(key)
     }
+    reveal_caret(mut e)
     before != (e.input.rev(), e.caret(), e.anchor)
 }
 
@@ -252,15 +258,42 @@ priv fn Editor.move_by<H: Highlighter>(mut e: Editor<H>, code: u32, mods: u8) {
     e.steps.last = .Other
     let row = caret_row(e)
     if code == terminal.KEY_PAGE_UP && mods == 0 {
-        e.move_to_row(row - std.num.min<u64>(row, e.page))
+        let to = row
+        for _i in 0..e.page { to = row_above(e.folds, to) ?? { break } }
+        e.move_to_row(to)
     } else if code == terminal.KEY_PAGE_DOWN && mods == 0 {
-        e.move_to_row(std.num.min<u64>(row + e.page, e.starts.len() - 1))
+        let to = row
+        for _i in 0..e.page { to = row_below(e.folds, to, e.starts.len()) ?? { break } }
+        e.move_to_row(to)
     } else if code == terminal.KEY_HOME && mods == terminal.MOD_CTRL {
         e.move_to(0)
     } else if code == terminal.KEY_END && mods == terminal.MOD_CTRL {
         e.move_to(e.text.len())
     } else {
+        let from = e.caret()
         let _ = e.input.handle_key(tui.KeyEvent { code, mods })
+        e.step_over(code, from)
+    }
+}
+
+/// Takes the caret out of hidden lines after an arrow key that moved it from `from`.
+priv fn Editor.step_over<H: Highlighter>(mut e: Editor<H>, code: u32, from: u64) {
+    while fold_over(e.folds, caret_row(e)) is .Some(f) {
+        // The arrow keys remember the column.
+        if code == terminal.KEY_UP {
+            e.press(terminal.KEY_UP)
+        } else if code == terminal.KEY_DOWN {
+            if f.last + 1 < e.starts.len() {
+                e.press(terminal.KEY_DOWN)
+            } else {
+                // Nothing shows below.
+                while caret_row(e) > f.head { e.press(terminal.KEY_UP) }
+            }
+        } else if e.caret() < from {
+            e.move_to(caret_end(e, f.head))
+        } else {
+            e.move_to(if f.last + 1 < e.starts.len() { e.starts[f.last + 1] } else { from })
+        }
     }
 }
 
@@ -322,7 +355,7 @@ pub fn Editor.paste<H: Highlighter>(mut e: Editor<H>, bytes: [u8]) {
 /// Moves to `row`, keeping the cell column where the line is long enough.
 priv fn Editor.move_to_row<H: Highlighter>(mut e: Editor<H>, row: u64) {
     let col = cells_between(e.text, e.starts[caret_row(e)], e.caret(), e.method)
-    let to = line_end(e.text, e.starts, row)
+    let to = caret_end(e, row)
     e.move_to(byte_at_cell(e.text, e.starts[row], to, col, e.method))
 }
 

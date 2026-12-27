@@ -99,12 +99,6 @@ priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || 
 /// Whether a spot touches the line `from..to`.
 priv fn touches(s: Spot, from: u64, to: u64) -> bool { s.start <= to && (s.end > from || s.start >= from) }
 
-priv fn row_has_problem<H: Highlighter>(e: Editor<H>, row: u64) -> bool {
-    let to = line_end(e.text, e.starts, row)
-    for s in e.spots { if touches(s, e.starts[row], to) { return true } }
-    false
-}
-
 /// Replaces the problems. Their positions are in `text`, which may be older than the editor's text:
 /// they are moved past what changed since, and left out where the text was deleted.
 pub fn Editor.set_problems<H: Highlighter>(mut e: Editor<H>, text: str, problems: Vec<Problem>) {

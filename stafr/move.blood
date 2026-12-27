@@ -2,15 +2,18 @@
 namespace stafr
 
 /// Swaps the caret's line, or the selected lines, with the line above or below, as one undo step.
-/// The caret, the selection and any problems go along. Returns false at the end of the text.
+/// The caret, the selection, any problems and what is hidden go along. Lines hidden under the
+/// other line are passed too. Returns false at the end of the text.
 pub fn Editor.move_lines<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
     let (first, last) = chosen_rows(e)
     if if down { last + 1 >= e.starts.len() } else { first == 0 } { return false }
     // The upper and the lower part, with one line break between them.
     let split = if down { last } else { first - 1 }
-    let from = e.starts[if down { first } else { first - 1 }]
+    let top = if down { first } else { row_above(e.folds, first) ?? 0 }
+    let bottom = if down { fold_end(e.folds, last + 1) } else { last }
+    let from = e.starts[top]
     let upper_end = line_end(e.text, e.starts, split)
-    let to = line_end(e.text, e.starts, if down { last + 1 } else { last })
+    let to = line_end(e.text, e.starts, bottom)
     let out = e.text[upper_end + 1..to].clone()
     out.push("\n")
     out.push(e.text[from..upper_end])
@@ -27,9 +30,18 @@ pub fn Editor.move_lines<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
     // Going to the next problem needs them in order.
     spots.sort_by(|a: Spot, b: Spot| -> std.Ordering { a.start.cmp(b.start) })
 
+    let folds: Vec<Fold> = []
+    for f in e.folds {
+        if f.head < top || f.head > bottom { folds.push(f) }
+        else if f.head <= split { folds.push(Fold { head: f.head + bottom - split, last: f.last + bottom - split }) }
+        else { folds.push(Fold { head: f.head + top - split - 1, last: f.last + top - split - 1 }) }
+    }
+    folds.sort_by(|a: Fold, b: Fold| -> std.Ordering { a.head.cmp(b.head) })
+
     let _ = e.input.replace_range(from, end, out)
     sync(mut e)
     e.spots = move spots
+    e.folds = move folds
     if down { e.select(other + lower, caret + lower) } else { e.select(other - upper, caret - upper) }
     true
 }
@@ -54,8 +66,14 @@ pub fn Editor.duplicate_lines<H: Highlighter>(mut e: Editor<H>) {
     let selection = e.selection()
     let caret = e.caret()
     let other = if selection is .Some(s) { if s.start == caret { s.end } else { s.start } } else { caret }
+    // What is hidden is hidden in the copy too.
+    let rows = last + 1 - first
+    let folds: Vec<Fold> = []
+    for f in e.folds { if f.head <= last { folds.push(f) } }
+    for f in e.folds { if f.head >= first { folds.push(Fold { head: f.head + rows, last: f.last + rows }) } }
     // The same text as a copy below, and the caret only has to move by its length.
     let _ = e.input.replace_range(from, from, copy)
     sync(mut e)
+    e.folds = move folds
     e.select(other + copy.len(), caret + copy.len())
 }

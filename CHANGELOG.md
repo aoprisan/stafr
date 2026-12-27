@@ -5,9 +5,11 @@
 **The editor**
 - Offers what can follow after a dot, with types, and shows the call around the caret. Ctrl-Space asks for the list anywhere in Blood code, and finishes words from the file where nothing is known.
 - F1 says what a name means, F12 goes to its declaration and Alt-, comes back. Shift-F12 lists where a name is used, F4 lists the project's declarations, and F2 renames a local.
+- F9 hides the block at the caret, or the selected lines, and Shift-F9 all blocks. Again shows them.
 
 **The widget**
 - New: `Editor.replace_ranges` makes several replacements as one undo step, and `Editor.caret_cell` tells where the caret is on the screen.
+- New: hides lines. `toggle_lines` hides the block at the caret, `hide_blocks` all of them and `hide_lines` any others.
 
 ## 0.3.0
 

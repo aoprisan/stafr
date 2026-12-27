@@ -82,7 +82,59 @@ priv fn gutter_width(lines: u64) -> u64 { std.text.decimal_len(lines) + 2 }
 pub fn Editor.caret_cell<H: Highlighter>(e: Editor<H>) -> (u64, u64) {
     let row = caret_row(e)
     let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
-    (gutter_width(e.starts.len()) + col - std.num.min<u64>(col, e.left), row - std.num.min<u64>(row, e.top))
+    (gutter_width(e.starts.len()) + col - std.num.min<u64>(col, e.left), rows_between(e, e.top, row))
+}
+
+/// Rows on screen from `first` to `row`, or 0 if that is above it.
+priv fn rows_between<H: Highlighter>(e: Editor<H>, first: u64, row: u64) -> u64 {
+    if row < first { return 0 }
+    let hidden = 0u64
+    let done = first
+    for f in e.folds {
+        // Folds inside another have their head in what it hides.
+        if f.head >= done && f.head < row { hidden += f.last - f.head; done = f.last + 1 }
+    }
+    row - first - hidden
+}
+
+/// Scrolls as little as needed to bring the caret's `row` into `count` rows, and lists the rows to
+/// draw.
+priv fn choose_rows<H: Highlighter>(mut e: Editor<H>, row: u64, count: u64) {
+    if e.top >= e.starts.len() { e.top = e.starts.len() - 1 }
+    if fold_over(e.folds, e.top) is .Some(f) { e.top = f.head }
+    if row < e.top { e.top = row }
+    if rows_between(e, e.top, row) >= count {
+        e.top = row
+        for _i in 1..count { e.top = row_above(e.folds, e.top) ?? { break } }
+    }
+    e.rows.clear()
+    e.rows.push(e.top)
+    while e.rows.len() < count { e.rows.push(row_below(e.folds, e.rows[e.rows.len() - 1], e.starts.len()) ?? { break }) }
+    // Never leave empty rows below the end while there are lines above.
+    let missing = count - e.rows.len()
+    if missing == 0 || e.top == 0 { return }
+    let above: Vec<u64> = []
+    while above.len() < missing { e.top = row_above(e.folds, e.top) ?? { break }; above.push(e.top) }
+    above.reverse()
+    for shown in e.rows { above.push(shown) }
+    e.rows = move above
+}
+
+/// Says after a line's text how many lines are hidden under it, as far as `room` cells reach. Returns
+/// the cells taken.
+priv fn push_hidden<H: Highlighter>(mut e: Editor<H>, row: u64, room: u64) -> u64 {
+    let count = fold_end(e.folds, row) - row
+    if count == 0 { return 0 }
+    let note = if count == 1 { " … 1 line" } else { " … $count lines" }
+    let start = e.shown.len()
+    let taken = 0u64
+    for c in std.text.chars(note) {
+        if taken == room { break }
+        e.shown.push(std.text.from_scalar(c))
+        taken += 1
+    }
+    push_run(mut e.runs, Run { start, end: e.shown.len(), kind: .Comment })
+    taken
 }
 
 /// Moves `first` as little as needed to bring `at` into `first..first + size`.
@@ -99,26 +151,26 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
     let gutter = gutter_width(e.starts.len())
     let columns = if width > gutter { width - gutter } else { 1 }
     let rows = std.num.max<u64>(height, 1)
+    reveal_caret(mut e)
     let row = caret_row(e)
     e.method = v.width_method
     e.input.set_width_method(v.width_method)
     e.page = rows
     let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
     follow(mut e.left, col, columns)
-    // Never leave empty rows below the end while lines above are hidden.
-    if e.top + rows > e.starts.len() { e.top = e.starts.len() - std.num.min<u64>(rows, e.starts.len()) }
-    follow(mut e.top, row, rows)
-    let last = std.num.min<u64>(e.top + rows, e.starts.len())
+    choose_rows(mut e, row, rows)
     e.pair = bracket_pair(mut e, NEAR_ROWS)
     let line_from = 0u64
     let line_to = 0u64
     e.shown.clear()
     e.runs.clear()
-    for r in e.top..last {
-        if r > e.top { e.shown.push("\n") }
+    for i in 0..e.rows.len() {
+        let r = e.rows[i]
+        if i > 0 { e.shown.push("\n") }
         let start = e.shown.len()
         mark_line(mut e.colours, e.text, e.starts, r, mut e.marks)
         let filled = push_line(mut e, r, columns)
+        filled += push_hidden(mut e, r, columns - filled)
         if r == row {
             let padding = e.shown.len()
             push_spaces(mut e.shown, columns - filled)
@@ -129,11 +181,11 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
     }
     v.row(tui.Box { width: tui.Sizing.fixed(width.to_u16()), height: tui.Sizing.fixed(height.to_u16()) }) { v =>
         v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v =>
-            for r in e.top..last { v.text(if row_has_problem(e, r) { "!" } else { " " }, tui.TextOptions { foreground: palette.problem }) }
+            for r in e.rows { v.text(if shows_problem(e, r) { "!" } else { " " }, tui.TextOptions { foreground: palette.problem }) }
         }
         v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16() - 1), height: .Fill, padding: tui.Insets { right: 1 } }) { v =>
-            for r in e.top..last {
-                let colour = if row_has_problem(e, r) { palette.problem } else if r == row { palette.current_gutter } else { palette.gutter }
+            for r in e.rows {
+                let colour = if shows_problem(e, r) { palette.problem } else if r == row { palette.current_gutter } else { palette.gutter }
                 v.text("${r + 1}", tui.TextOptions { foreground: colour, width: .Fill, align: .End })
             }
         }
@@ -141,7 +193,7 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
             height: .Fill,
             multiline: true,
             cursor_col: (col - e.left).to_u32(),
-            cursor_row: (row - e.top).to_u32(),
+            cursor_row: rows_between(e, e.top, row).to_u32(),
         })
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to

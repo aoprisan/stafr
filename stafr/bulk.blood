@@ -71,11 +71,12 @@ priv fn moved(patches: Vec<Patch>, at: u64, after: bool) -> u64 {
 }
 
 /// The rows that the selection touches, or the caret's. A selection that ends at the start of a
-/// line leaves that line out.
+/// line leaves that line out. Lines hidden under the last one count too.
 priv fn chosen_rows<H: Highlighter>(e: Editor<H>) -> (u64, u64) {
-    let .Some(s) = e.selection() else { return (caret_row(e), caret_row(e)) }
+    let .Some(s) = e.selection() else { return (caret_row(e), fold_end(e.folds, caret_row(e))) }
     let last = row_of(e.starts, s.end)
-    (row_of(e.starts, s.start), if e.starts[last] == s.end { last - 1 } else { last })
+    if e.starts[last] == s.end { last -= 1 }
+    (row_of(e.starts, s.start), fold_end(e.folds, last))
 }
 
 /// First byte of row `row` that isn't a space or tab, or the line's end.

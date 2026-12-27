@@ -265,7 +265,6 @@ A pipe has no end to wait for, and a device may have none at all, so only regula
 - Terminals differ in which function keys they pass on, so each but F1 has a second key with Alt. For declarations and uses, those are the ones of Emacs.
 - Going to another file with unsaved changes asks first, as anywhere else, because only one file is open.
 - Renaming is one undo step. The caret stays on its text.
-- `blood lsp` also folds code. The widget can't hide lines, so `stafr` doesn't.
 
 Release build on this project, 45 files and 6,539 lines, typical of three runs:
 
@@ -277,3 +276,17 @@ Release build on this project, 45 files and 6,539 lines, typical of three runs:
 | All declarations | 1.3 ms |
 
 Memory goes from 5 MB to 17 MB with the first question.
+
+## Hiding lines
+
+- The widget keeps ranges of rows. The text never changes, so hiding isn't an undo step and doesn't mark the file as modified.
+- The first line stays and says how many are hidden. A last line that starts with the closing bracket stays too, so the block still reads as one.
+- Blocks come from brackets, with those in strings and comments left out by the highlighter's marks, and else from the indent. So the widget still knows no language. `blood lsp` gives ranges too, but would need the protocol.
+- Shift-F9 hides only the outermost blocks. Opening one then shows all of it.
+- The caret is never on a hidden line. Arrow keys step over them. Anything that goes to a place, such as finding, an error or undo, shows it.
+- An edit that adds or removes lines moves the blocks below it, and opens those it touches. One that keeps the number of lines, such as a rename, opens nothing. Undo opens whatever it changes, so its effect shows.
+- Moving, copying, indenting and commenting a line takes along what is hidden under it.
+- A problem in a hidden line shows its sign at the line above.
+- Nothing is remembered after the file closes.
+
+With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highlighter that does nothing, and hiding one takes 0.01 ms. A draw takes 0.04 ms with nothing hidden and 0.1 ms with everything hidden.

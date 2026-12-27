@@ -102,11 +102,13 @@ What you can call on an `Editor`:
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
 | Words | `complete` |
 | Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines` |
+| Hiding lines | `toggle_lines`, `hide_blocks`, `hide_lines`, `show_lines`, `show_all_lines`, `is_hidden`, `hidden_count` |
 | Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
 | Keys | `handle_key` |
 
 - **Unsaved text:** keeping it safe is up to your program. `revision()` changes with the text, so you can tell cheaply whether there is something new to store. [editor/keep.blood](editor/keep.blood) shows one way.
+- **Hiding lines:** the first line of a block stays and says how many are hidden. `toggle_lines` finds the block by its brackets, or else by its indent, so it needs to know nothing of the language. For other blocks, call `hide_lines`. Going to a hidden place shows it.
 - **Clipboard:** the widget doesn't touch it. Your program binds the keys and passes on `selected_text()` or `cut()`.
 - **Colours for a language:** implement `Highlighter`, as the example does. `line` gets one line and returns the state for the next one. [editor/colours.blood](editor/colours.blood) wraps Blood's own `syntax` package this way. For no colours, pass `stafr.Plain {}`.
 - **Theme:** the widget follows the terminal's light or dark ground. To choose, pass a `Palette` as the last argument of `stafr.editor`.
@@ -151,6 +153,8 @@ To add it to your project, for Blood 0.0.23, put this in `package.blood` and run
 | F4 or Alt-S | List what the project declares, this file first |
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
 | Ctrl-] | Go to the matching bracket |
+| F9 or Alt-H | Hide the block at the caret under its first line, or the selected lines. Again shows them. |
+| Shift-F9 or Alt-Shift-H | Hide all blocks, or show everything again |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
 | Ctrl-Z, Ctrl-Y | Undo and redo, a word at a time |
 | Home, End | Start or end of the line |

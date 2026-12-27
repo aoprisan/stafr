@@ -1,0 +1,230 @@
+/// Headless tests of hiding lines.
+namespace stafr
+
+const CODE: str = "fn ăț() {\n    let a = \"}\"\n    if a {\n        🛒()\n    }\n}\n\nfn b(\n    x,\n) {\n    2\n}\n"
+
+fn screen(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..ROWS.to_u64() { out.push(r.app.row(i)) }
+    out
+}
+
+test "hides the block at the caret under its first line, and shows it again" {
+    let r = rig(CODE)
+    assert r.e.toggle_lines()
+    r.draw()
+    assert screen(r)[0..4].to_vec() == ["  1 fn ăț() { … 4 lines", "  6 }", "  7", "  8 fn b("]
+    assert r.e.hidden_count() == 4 && r.e.is_hidden(2) && r.e.is_hidden(5) && !r.e.is_hidden(1) && !r.e.is_hidden(6)
+    assert r.e.text() == CODE
+    assert r.e.toggle_lines() && r.e.hidden_count() == 0
+    // From the last line, and from inside, where the innermost one counts.
+    r.e.goto_line(6, 1)
+    assert r.e.toggle_lines() && r.e.position() == (6, 1) && r.e.hidden_count() == 4
+    r.e.show_all_lines()
+    r.e.goto_line(4, 9)
+    assert r.e.toggle_lines() && r.e.position() == (3, 11) && r.e.hidden_count() == 1
+    // An inner one stays hidden inside an outer one.
+    r.e.goto_line(2, 5)
+    assert r.e.toggle_lines() && r.e.position() == (1, 10) && r.e.hidden_count() == 4
+    assert r.e.toggle_lines() && r.e.hidden_count() == 1 && r.e.is_hidden(4)
+}
+
+test "hides every block, and lines without brackets by their indent" {
+    let r = rig(CODE)
+    assert r.e.hide_blocks() == 3 && r.e.hidden_count() == 6
+    r.draw()
+    assert screen(r)[0..5].to_vec() == ["  1 fn ăț() { … 4 lines", "  6 }", "  7", "  8 fn b( … 1 line", " 10 ) { … 1 line"]
+    let plain = Editor.new("a:\n    b:\n        ț\n\n    c\n\nd\n", Sample {})
+    assert plain.hide_blocks() == 1 && plain.hidden_count() == 4 && !plain.is_hidden(6)
+    plain.goto_line(3, 1)
+    assert plain.toggle_lines() && plain.position().0 == 2 && plain.is_hidden(3) && !plain.is_hidden(5)
+    plain.show_all_lines()
+    plain.goto_line(7, 1)
+    assert !plain.toggle_lines()
+}
+
+test "the caret steps over hidden lines, and the column stays" {
+    let r = rig("abcdefgh\nx\ny\nabcdefgh\nend")
+    assert r.e.hide_lines(1, 3)
+    r.e.goto_line(1, 6)
+    r.key(terminal.KEY_DOWN)
+    assert r.e.position() == (4, 6) && r.cursor() == (3 + 5, 1) && r.e.caret_cell() == r.cursor()
+    r.key(terminal.KEY_UP)
+    assert r.e.position() == (1, 6)
+    r.key(terminal.KEY_END)
+    r.key(terminal.KEY_RIGHT)
+    assert r.e.position() == (4, 1)
+    r.key(terminal.KEY_LEFT)
+    assert r.e.position() == (1, 9)
+    r.key(terminal.KEY_PAGE_DOWN)
+    assert r.e.position().0 == 5
+    r.key(terminal.KEY_PAGE_UP)
+    assert r.e.position().0 == 1 && r.e.hidden_count() == 2
+    // Nothing shows below the last one.
+    assert r.e.hide_lines(4, 5)
+    r.e.goto_line(4, 3)
+    r.key(terminal.KEY_DOWN)
+    assert r.e.position() == (4, 3) && r.e.hidden_count() == 3
+}
+
+test "a selection across hidden lines takes them along" {
+    let r = rig("a\nb\nc\nd\n")
+    assert r.e.hide_lines(1, 3)
+    r.key(terminal.KEY_DOWN, SHIFT)
+    assert r.e.selected_text() == "a\nb\nc\n"
+    r.e.goto(0)
+    r.e.select(0, 5)
+    r.e.show_all_lines()
+    r.e.goto(0)
+    r.key(terminal.KEY_DOWN, SHIFT)
+    r.key(terminal.KEY_DOWN, SHIFT)
+    r.key(terminal.KEY_DOWN, SHIFT)
+    // Several selected lines: those are the ones to hide.
+    assert r.e.toggle_lines() && r.e.hidden_count() == 2 && r.e.is_hidden(3) && !r.e.is_hidden(4)
+}
+
+test "going to a hidden place shows it" {
+    let r = rig(CODE)
+    let _ = r.e.hide_blocks()
+    assert r.e.find("🛒", 0) && !r.e.is_hidden(4) && r.e.is_hidden(9)
+    r.e.set_problems(CODE, [Problem { line: 11, column: 5, message: "ș" }])
+    r.draw()
+    assert r.e.is_hidden(11)
+    assert r.e.next_problem() && !r.e.is_hidden(11)
+}
+
+test "a hidden problem shows at the line above it" {
+    let r = rig(CODE)
+    r.e.set_problems(CODE, [Problem { line: 4, column: 9, message: "ș" }])
+    assert r.e.toggle_lines()
+    r.draw()
+    assert r.app.row(0).starts_with("! 1 fn")
+}
+
+test "hidden lines follow edits elsewhere, and open when lines change in them" {
+    let r = rig("top\nfn a {\n    1\n    2\n}\nend\n")
+    assert r.e.hide_lines(2, 4)
+    r.e.goto(0)
+    r.key(terminal.KEY_ENTER)
+    assert r.e.is_hidden(4) && r.e.is_hidden(5) && !r.e.is_hidden(3) && !r.e.is_hidden(6)
+    r.key('z', CTRL)
+    assert r.e.is_hidden(3) && r.e.is_hidden(4) && !r.e.is_hidden(5)
+    r.e.goto_line(2, 5)
+    r.keys("ț🛒")
+    assert r.e.hidden_count() == 2
+    r.e.goto_line(6, 1)
+    r.keys("x\n")
+    assert r.e.is_hidden(3) && r.e.is_hidden(4) && r.e.hidden_count() == 2
+    // At its end, a new line belongs before what is hidden.
+    r.e.goto_line(2, 1)
+    r.key(terminal.KEY_END)
+    r.key(terminal.KEY_ENTER)
+    assert r.e.hidden_count() == 0 && r.e.position().0 == 3
+    r.key('z', CTRL)
+    assert r.e.hide_lines(2, 4)
+    r.e.goto_line(5, 1)
+    r.key(terminal.KEY_BACKSPACE)
+    assert r.e.hidden_count() == 0
+}
+
+test "replacing in many lines keeps them hidden" {
+    let e = Editor.new("a {\n    a\n}\na\n", Sample {})
+    assert e.hide_lines(1, 2)
+    e.search("a")
+    assert e.replace_all("ăă") == 3 && e.hidden_count() == 1 && e.text() == "ăă {\n    ăă\n}\năă\n"
+}
+
+test "hidden lines move, copy and indent with their line" {
+    let e = Editor.new("top\na {\n    1\n}\nend", Sample {})
+    assert e.hide_lines(2, 4)
+    e.goto_line(2, 2)
+    assert e.move_lines(false) && e.text() == "a {\n    1\n}\ntop\nend" && e.position() == (1, 2)
+    assert e.is_hidden(2) && e.is_hidden(3) && !e.is_hidden(4)
+    // The other line goes past all of them.
+    e.goto_line(4, 1)
+    assert e.move_lines(false) && e.text() == "top\na {\n    1\n}\nend" && e.position() == (1, 1)
+    assert e.move_lines(true) && e.position() == (4, 1) && e.hidden_count() == 2
+    e.goto_line(1, 1)
+    e.duplicate_lines()
+    assert e.text() == "a {\n    1\n}\na {\n    1\n}\ntop\nend" && e.position() == (4, 1) && e.hidden_count() == 4 && !e.is_hidden(4)
+    e.toggle_comment("//")
+    assert e.text() == "a {\n    1\n}\n// a {\n//     1\n// }\ntop\nend" && e.hidden_count() == 4
+}
+
+test "scrolls by the lines that show" {
+    let r = rig(numbered(100))
+    assert r.e.hide_lines(3, 90)
+    r.e.goto_line(92, 1)
+    r.draw()
+    assert r.app.row(0) == "   1 line 1" && r.app.row(2) == "   3 line 3 … 87 lines" && r.app.row(3) == "  91 line 91" && r.cursor().1 == 4
+    r.e.goto_line(100, 1)
+    r.draw()
+    assert r.app.row(5) == " 100 line 100" && r.cursor().1 == 5
+    r.e.show_all_lines()
+    r.draw()
+    assert r.app.row(5) == " 100 line 100"
+    // The end of the text is hidden.
+    assert r.e.hide_lines(98, 100)
+    r.draw()
+    assert r.app.row(5) == "  98 line 98 … 2 lines" && r.app.row(0) == "  93 line 93"
+}
+
+test "folds overlapping in part become one" {
+    let folds: Vec<Fold> = []
+    add_fold(mut folds, Fold { head: 5, last: 9 })
+    add_fold(mut folds, Fold { head: 1, last: 2 })
+    add_fold(mut folds, Fold { head: 6, last: 7 })
+    assert folds == [Fold { head: 1, last: 2 }, Fold { head: 5, last: 9 }, Fold { head: 6, last: 7 }]
+    add_fold(mut folds, Fold { head: 2, last: 6 })
+    assert folds == [Fold { head: 1, last: 9 }, Fold { head: 5, last: 9 }, Fold { head: 6, last: 7 }]
+    let e = Editor.new("a\nb", Sample {})
+    assert !e.hide_lines(0, 2) && !e.hide_lines(2, 9) && !e.hide_lines(2, 1) && e.hide_lines(1, 9)
+}
+
+/// The folds are in order, inside the text, and each is inside another or apart from it.
+fn folds_ok(e: Editor<Sample>) -> bool {
+    for i in 0..e.folds.len() {
+        let f = e.folds[i]
+        if f.last <= f.head || f.last >= e.starts.len() { return false }
+        for k in i + 1..e.folds.len() {
+            let g = e.folds[k]
+            if g.head <= f.head || (g.head <= f.last && g.last > f.last) { return false }
+        }
+    }
+    true
+}
+
+test "whatever is edited and hidden, the caret shows and the rows are right" {
+    verify.property(name: "folds", seed: 3, trials: 300) { mut t =>
+        let e = Editor.new(CODE.clone(), Sample {})
+        let app = tui.TestApp.new<Msg>(COLS, ROWS)
+        for _i in 0..t.uint_span(1, 50) {
+            random_step(mut e, mut t)
+            if t.pick(6) == 0 {
+                let first = t.uint_span(1, e.starts.len())
+                let _ = e.hide_lines(first, first + t.uint_span(0, 5))
+            }
+            let codes = [terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN]
+            let hidden = e.folds.len()
+            let showed = fold_over(e.folds, caret_row(e)) is .None
+            let _ = e.handle_key(tui.KeyEvent { code: codes[t.pick(codes.len())] })
+            // Arrow keys never open anything.
+            assert !showed || e.folds.len() == hidden
+            if t.pick(8) == 0 { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL }) }
+            let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
+            assert folds_ok(e)
+            assert fold_over(e.folds, caret_row(e)) is .None
+            assert e.rows.contains(caret_row(e))
+            assert e.caret_cell().1 == app.rt.grid.cursor_row
+            // Every row that shows, in order, and as many as fit.
+            let all: Vec<u64> = []
+            for r in 0..e.starts.len() { if fold_over(e.folds, r) is .None { all.push(r) } }
+            let from = 0u64
+            while from < all.len() && all[from] != e.rows[0] { from += 1 }
+            let many = std.num.min<u64>(ROWS.to_u64(), all.len())
+            assert e.rows.len() == many && from + many <= all.len()
+            assert e.rows == all[from..from + many].to_vec()
+        }
+        true
+    }
+}

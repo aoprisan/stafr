@@ -29,4 +29,4 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 - What `stafr` knows about Blood code comes from [auga](https://github.com/aoprisan/auga), called as a library: completion, call help, meanings, declarations, uses, renaming and symbols. `editor/package.blood` pins a commit of it. Fix wrong answers there, not here. After changing the pin, run `blood pkg lock`.
 - Never call `auga` on the drawing thread, and drop an answer if the text or the caret has moved since the question. Offer nothing rather than a guess.
 - The widget stays free of any language: it gets no dependency on `auga`.
-- Out of scope: speaking LSP, as a client or a server (the features are in scope, the protocol isn't), languages other than Blood, folding, tabs, split panes, plugins, mouse selection, Windows.
+- Out of scope: speaking LSP, as a client or a server (the features are in scope, the protocol isn't), languages other than Blood, tabs, split panes, plugins, mouse selection, Windows.

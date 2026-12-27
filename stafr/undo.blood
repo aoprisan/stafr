@@ -48,5 +48,5 @@ priv fn step_history<H: Highlighter>(mut e: Editor<H>, redo: bool) {
     e.steps.last = .Other
     if done == 0 { return }
     if redo { e.steps.undo.push(done) } else { e.steps.redo.push(done) }
-    refresh(mut e)
+    refresh(mut e, true)
 }

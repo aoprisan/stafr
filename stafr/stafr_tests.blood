@@ -205,7 +205,7 @@ const PIECES: [str; 18] = ["a", "ab ", "aș", "ș", "ț ă", "🛒", "👨‍�
 
 /// One random edit or move, made the way a user would.
 fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
-    match t.pick(23) {
+    match t.pick(26) {
         0 | 1 | 2 => e.paste(PIECES[t.pick(PIECES.len())]),
         3 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER }) },
         4 => { let _ = e.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE }) },
@@ -234,6 +234,8 @@ fn random_step(mut e: Editor<Sample>, mut t: std.Tape) {
         18 => e.duplicate_lines(),
         21 => e.set_text(["", "fn ăț() {\n", "ș🛒\r\n\u{301}\na"][t.pick(3)]),
         19 | 20 => { let _ = e.complete() },
+        22 | 23 => { let _ = e.toggle_lines() },
+        24 => { let _ = e.hide_blocks() },
         _ => e.goto(t.uint_span(0, e.text().len())),
     }
 }
@@ -420,7 +422,7 @@ test "the cursor is always on screen, on the caret's row" {
             let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
             let row = caret_row(e)
             let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
-            good = good && row >= e.top && row < e.top + ROWS.to_u64()
+            good = good && e.rows.contains(row)
                 && col >= e.left && col - e.left < COLS.to_u64() - gutter_width(e.starts.len())
         }
         good

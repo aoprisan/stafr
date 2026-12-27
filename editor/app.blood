@@ -192,6 +192,21 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         finish_word(mut a)
         return .Redraw
     }
+    let hide = terminal.KEY_F1 + 8
+    let alt = (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_ALT
+    let shift = (key.mods & terminal.MOD_SHIFT) != 0
+    if (key.code == hide && key.mods == terminal.MOD_SHIFT) || (alt && (key.code == 'H' || (key.code == 'h' && shift))) {
+        if a.editor.hidden_count() > 0 {
+            a.editor.show_all_lines()
+        } else if a.editor.hide_blocks() == 0 {
+            a.note = "Nothing to hide"
+        }
+        return .Redraw
+    }
+    if (key.code == hide && key.mods == 0) || (alt && key.code == 'h') {
+        if !a.editor.toggle_lines() { a.note = "Nothing to hide here" }
+        return .Redraw
+    }
     if ctrl && key.code == ']' {
         if !a.editor.goto_bracket() { a.note = "No matching bracket" }
         return .Redraw

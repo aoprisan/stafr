@@ -1049,3 +1049,31 @@ test "keeps the newest text while more comes in, and quits without waiting" {
         for one in std.sys.Fs.list(folder)? { if !one.name.starts_with(".") { assert std.sys.Fs.stat("$folder/${one.name}")?.mode & 0o777 == 0o600 } }
     }
 }
+
+test "F9 hides the block at the caret, and Shift-F9 all of them" {
+    provide { std.sys.MemFs } {
+        put("/a.blood", "fn ț() {\n    // }\n    1\n}\n\nfn b() {\n    \"🛒 }\"\n}\n")?
+        let r = open_rig("/a.blood")?
+        for key in ["\u{1b}[20~", "\u{1b}h"] {
+            r.send(key)
+            assert r.term.row(0) == " 1 fn ț() { … 2 lines" && r.term.row(1) == " 4 }"
+            r.send(key)
+            assert r.term.row(1) == " 2     // }"
+        }
+        for key in ["\u{1b}[20;2~", "\u{1b}H"] {
+            r.send(key)
+            assert r.app.editor.hidden_count() == 3 && r.term.row(3) == " 6 fn b() { … 1 line"
+            r.send(key)
+            assert r.app.editor.hidden_count() == 0
+        }
+        assert !r.app.modified()
+        // Finding text shows where it is.
+        r.send("\u{1b}H\u{6}🛒")
+        assert r.app.editor.hidden_count() == 2 && r.term.contains("🛒")
+        r.send(ESC)
+        r.app.editor.show_all_lines()
+        r.app.editor.goto_line(5, 1)
+        r.send("\u{1b}h")
+        assert shows(r, "Nothing to hide here")
+    }
+}
