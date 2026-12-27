@@ -1,7 +1,7 @@
 /// The `stafr` program: files, key bindings and the status bar around the widget.
 Package {
     name: "editor"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "editor.main"
     deps: [
         Dep { name: "auga", source: .Git { url: "https://github.com/aoprisan/auga.git", rev: "77e064940dcdafcc26cf179842f61b8bd3a99782" }, caps: [.Env, .Fs, .Stdio] },

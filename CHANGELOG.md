@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+Help with Blood code, and hiding lines. Still for Blood 0.0.23.
 
 **The editor**
 - Offers what can follow after a dot, with types, and shows the call around the caret. Ctrl-Space asks for the list anywhere in Blood code, and finishes words from the file where nothing is known.

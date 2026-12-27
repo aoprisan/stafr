@@ -2,7 +2,7 @@
 
 A small terminal code editor for [Blood](https://github.com/anomalyco/blood), written in Blood. Its main purpose is a reusable code editor widget for Blood's `tui` package.
 
-**Status:** version 0.3, made for daily use. It is as stable as Blood allows, which is itself pre-alpha: each version of `stafr` is built and tested with one version of Blood. Until 1.0, a change to the widget's API that breaks programs raises the second number, and the [changelog](CHANGELOG.md) says so.
+**Status:** version 0.4, made for daily use. It is as stable as Blood allows, which is itself pre-alpha: each version of `stafr` is built and tested with one version of Blood. Until 1.0, a change to the widget's API that breaks programs raises the second number, and the [changelog](CHANGELOG.md) says so.
 
 ## Install
 
@@ -10,9 +10,9 @@ A small terminal code editor for [Blood](https://github.com/anomalyco/blood), wr
 
 ```sh
 platform=linux-x86_64
-curl -fsSL "https://github.com/aoprisan/stafr/releases/download/v0.3.0/stafr-0.3.0-$platform.tar.gz" | tar -xz
+curl -fsSL "https://github.com/aoprisan/stafr/releases/download/v0.4.0/stafr-0.4.0-$platform.tar.gz" | tar -xz
 mkdir -p ~/.local/bin
-cp "stafr-0.3.0-$platform/stafr" ~/.local/bin/
+cp "stafr-0.4.0-$platform/stafr" ~/.local/bin/
 ```
 
 Then run `stafr` in a project, or `stafr FILE`. It needs nothing else, except an installed `blood` for the errors after saving and for what `std` and packages offer.
@@ -117,7 +117,7 @@ To add it to your project, for Blood 0.0.23, put this in `package.blood` and run
 
 ```
     deps: [
-        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", tag: "v0.3.0", path: "stafr" }, caps: [.Env], allow_ffi: true },
+        Dep { name: "stafr", source: .Git { url: "https://github.com/aoprisan/stafr.git", tag: "v0.4.0", path: "stafr" }, caps: [.Env], allow_ffi: true },
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
     ]
