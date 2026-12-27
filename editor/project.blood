@@ -15,6 +15,9 @@ pub struct Picker {
     pub folders: Vec<str> = []
     /// For a list of places instead of files, where each line of `files` leads.
     pub places: Vec<Place> = []
+    /// For text that was found, what to say before each line, and where the text is in it.
+    pub names: Vec<str> = []
+    pub marks: Vec<stafr.Range> = []
     /// Whether `files` holds only a part of them.
     pub cut_short: bool = false
     /// Indices of the matching files, best first.
@@ -124,6 +127,8 @@ priv fn on_picker_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs 
     if key.code == terminal.KEY_ENTER {
         let p: view Picker = a.picker
         let .Some(at) = p.shown.get_cloned(p.chosen) else { return true }
+        // Until the answer comes, the list is about something else.
+        if a.prompt is .Search { if !a.search.waits { go_to_found(mut a) }; return true }
         if a.prompt is .Places {
             let to = p.places[at].clone()
             a.close_prompt()
@@ -160,12 +165,23 @@ priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64) {
     v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()), clip: true }) { v =>
         for i in p.top..std.num.min<u64>(p.top + rows, p.shown.len()) {
             let background = if i == p.chosen { palette.selection } else { tui.Color.default() }
-            v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1) }) { v =>
+            v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }) { v =>
+                if p.marks.len() > 0 { draw_found(mut v, p, p.shown[i], i == p.chosen); return }
                 // A name on disk can hold any character. The end of a long path says the most.
                 v.text_untrusted(p.files[p.shown[i]], tui.TextOptions { width: .Fill, cut: if p.places.len() > 0 { .Right } else { .Left } })
             }
         }
     }
+}
+
+/// Draws a line with the text that was found in it standing out.
+priv fn draw_found(mut v: tui.View<Msg>, p: Picker, i: u64, chosen: bool) {
+    let palette = stafr.palette_for<Msg>(v)
+    let (line, mark) = (p.files[i].clone(), p.marks[i])
+    v.text_untrusted("${p.names[i]}  ", tui.TextOptions { foreground: if chosen { tui.Color.default() } else { palette.gutter } })
+    v.text_untrusted(line[0..mark.start])
+    v.text_untrusted(line[mark.start..mark.end], tui.TextOptions { bold: true, underline: true })
+    v.text_untrusted(line[mark.end..line.len()])
 }
 
 /// What the prompt for a file says about the list.

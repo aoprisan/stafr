@@ -235,7 +235,7 @@ priv fn place_of(sort: auga.Sort) -> u64 {
 /// Goes to a place in this file or another, and remembers this one for `go_back`.
 priv fn jump(mut a: App, to: Place) needs { std.sys.Fs } {
     if a.aid.back.len() == MOST_BACK { a.aid.back = a.aid.back[1..MOST_BACK].to_vec() }
-    a.aid.back.push(here(a))
+    if !a.file.is_none() { a.aid.back.push(here(a)) }
     a.aid.call = .None
     a.tree.focused = false
     visit(mut a, to)

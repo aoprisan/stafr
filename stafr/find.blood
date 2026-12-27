@@ -1,6 +1,13 @@
 /// Finding text, ignoring case.
 namespace stafr
 
+/// Where `query` is in `text`, ignoring case, as `Editor.search` finds it. The matches don't overlap.
+pub fn find_ranges(text: str, query: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    find_all(text, query, mut out)
+    out
+}
+
 /// Collects the matches of `query`, which don't overlap.
 priv fn find_all(text: str, query: str, mut out: Vec<Range>) {
     out.clear()

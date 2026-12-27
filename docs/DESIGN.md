@@ -227,6 +227,25 @@ Release build, typical of three runs, with the disk cache warm. The first listin
 | Blood's repository | 6,843 | 11 ms | 0.2 ms |
 | `/usr` | the first 20,000 | 27 ms | 0.8 ms |
 
+## Finding in all files
+
+- A thread of its own searches while you type. A newer search ends a running one, and late answers are dropped.
+- It searches the files that Ctrl-P lists, so it follows `.gitignore`. They are listed again each time the prompt opens, not for each letter.
+- The open file is searched as it is on the screen, saved or not.
+- Files over 5 MB, files with a zero byte or that aren't UTF-8, and links are left out. It stops at 1,000 lines. The count then ends in a plus sign.
+- Each line is listed once, however often the text is in it. Going there selects the first one, and F3 goes on in that file.
+- Many terminals send the same for Ctrl-Shift-F as for Ctrl-F. So a second Ctrl-F does it too, with the text typed so far.
+
+Release build, text that is nowhere, from the key to the screen. The first search read files that the system may not have had in memory. With them there, it took 40 ms in `/usr/lib/python3`.
+
+| Folder | Files | First search | Later ones |
+|---|--:|--:|--:|
+| stafr | 41 | 2 ms | 1 ms |
+| `/usr/lib/python3` | 3,038 (50 MB) | 350 ms | 25 ms |
+| `/usr/share` | the first 20,000 (of 362 MB) | 1.5 s | 0.1 s |
+
+Letters outside ASCII take longer: 0.2 s in `/usr/lib/python3`.
+
 ## Loading the file again
 
 - When the file changed on disk, the question at saving also offers to load it. Alt-L does the same at any time.

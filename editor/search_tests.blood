@@ -1,0 +1,151 @@
+/// Finding text in all files, with answers from the real worker code.
+namespace editor
+
+/// Ctrl-Shift-F with the Kitty protocol.
+const CTRL_SHIFT_F: str = "\u{1b}[102;6u"
+
+fn put_words() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in ["/p/.git", "/p/out", "/p/țări"] { std.sys.Fs.make_dir_all(f)? }
+    put("/p/.gitignore", "out/\n")?
+    put("/p/out/built", "salut\n")?
+    put("/p/a.md", "unu\n    zice Salut, salut 🛒\n\nSALUT")?
+    put("/p/b.md", "nimic\r\nun salut\r\n")?
+    put("/p/țări/c.md", "ȚARĂ și țară\n")?
+    std.sys.Fs.write("/p/raw", [0xff, 's', 'a', 'l', 'u', 't'])?
+    std.sys.Fs.write("/p/zero", [0, 's', 'a', 'l', 'u', 't'])?
+}
+
+/// Answers the search that waits, as the worker would.
+fn Rig.seek(mut r: Rig) needs { std.sys.Fs } {
+    if r.app.lookup.take() is .Some(l) {
+        let files = list_files(l.root)
+        let found = look_for(l, files) { false }
+        if found is .Some(f) { let _ = r.app.on_message(.Found { id: l.id, found: f.clone() }) }
+        r.draw()
+    }
+}
+
+test "finds text in all files and goes there" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let r = open_rig("/p/b.md")?
+        r.send(CTRL_SHIFT_F)
+        assert r.bar().starts_with(" In files:") && shows(r, "Type text")
+        r.send("salut")
+        assert shows(r, "Searching")
+        r.seek()
+        assert r.app.picker.names == ["a.md:2", "a.md:4", "b.md:2"]
+        assert r.term.row(0) == " a.md:2  zice Salut, salut 🛒" && r.term.row(2) == " b.md:2  un salut"
+        assert shows(r, "1 of 3")
+        r.send("$DOWN$DOWN$UP\r")
+        assert r.app.file.path == "/p/a.md" && r.app.editor.position() == (4, 6) && r.app.editor.selected_text() == "SALUT"
+        // F3 goes on in this file, and Alt-, goes back to where the search began.
+        r.send("\u{1b}[13~")
+        assert r.app.editor.position().0 == 2
+        r.send(ESC)
+        r.send(ALT_COMMA)
+        assert r.app.file.path == "/p/b.md"
+        // The next time it is where it was left.
+        r.send(CTRL_SHIFT_F)
+        r.seek()
+        assert shows(r, "2 of 3") && r.app.entry.text() == "salut"
+    }
+}
+
+test "a second Ctrl-F searches all files, also from the tree" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let r = open_rig("/p/a.md")?
+        r.send("${CTRL_F}țară")
+        assert shows(r, "Ctrl-F: in all files")
+        r.send(CTRL_F)
+        r.seek()
+        assert r.app.prompt is .Search && r.app.picker.names == ["țări/c.md:1"] && r.app.picker.marks[0] == stafr.Range { start: 0, end: 6 }
+        r.send("x")
+        r.seek()
+        assert shows(r, "No matches")
+        r.send(ESC)
+        assert r.app.prompt is .None
+        // Without a file, once is enough.
+        let r = folder_rig("/p")?
+        r.send("${CTRL_F}nimic")
+        r.seek()
+        r.send("\r")
+        assert r.app.file.path == "/p/b.md" && r.app.editor.selected_text() == "nimic"
+        r.send(ALT_COMMA)
+        assert shows(r, "Nowhere to go back to")
+    }
+}
+
+test "searches the text on the screen, and asks before leaving it" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let r = open_rig("/p/b.md")?
+        r.send("nou $CTRL_SHIFT_F")
+        r.send("nou")
+        r.seek()
+        assert r.app.picker.names == ["b.md:1"]
+        r.send("\u{15}unu")
+        r.seek()
+        r.send("\r")
+        assert r.app.question is .Leave
+        r.send("y")
+        assert r.app.file.path == "/p/a.md" && disk("/p/b.md")?.starts_with("nou nimic\r\n")
+    }
+}
+
+test "late answers and closed prompts change nothing" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let r = open_rig("/p/b.md")?
+        r.send("${CTRL_SHIFT_F}s")
+        let old = if r.app.lookup is .Some(l) { l.id } else { 0 }
+        r.send("x")
+        let _ = r.app.on_message(.Found { id: old, found: Findings { cut_short: true } })
+        assert r.app.search.waits
+        // Enter waits for the answer too.
+        r.send("\r")
+        assert r.app.prompt is .Search
+        r.send(ESC)
+        r.seek()
+        assert r.app.prompt is .None && r.app.picker.names.len() == 0
+        r.send("${CTRL_SHIFT_F}\u{15}")
+        assert r.app.lookup is .None && shows(r, "Type text")
+    }
+}
+
+test "stops at a thousand lines, and shortens what comes before the text" {
+    let out = Findings {}
+    look_in(mut out, Lookup { id: 1, root: "/", query: "X" }, "a", std.text.repeat("ș x\n", 1200))
+    assert out.lines.len() == 1000 && out.cut_short && out.places[999] == Place { path: "/a", line: 1000, column: 3 }
+    let out = Findings {}
+    look_in(mut out, Lookup { id: 1, root: "/", query: "GĂSIT" }, "a", "${std.text.repeat("ț", 100)}găsit  ")
+    assert out.lines[0] == "…${std.text.repeat("ț", 24)}găsit" && out.places[0].column == 101
+    let m = out.marks[0]
+    assert out.lines[0][m.start..m.end] == "găsit"
+    // Looking for the indent or across the end of a line works too.
+    let out = Findings {}
+    look_in(mut out, Lookup { id: 1, root: "/", query: "    " }, "a", "\n    x")
+    assert out.lines == ["    x"] && out.names == ["a:2"]
+}
+
+test "the worker answers the newest search, and ends when the channel closes" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let lookups = std.sync.Channel.unbounded<Lookup>()
+        let _ = lookups.try_send(Lookup { id: 1, root: "/p", query: "unu" })
+        let _ = lookups.try_send(Lookup { id: 2, root: "/p", query: "salut" })
+        let stops = 0u64
+        let files = list_files("/p")
+        // Something newer came after the first file.
+        let none = look_for(Lookup { id: 1, root: "/p", query: "unu" }, files) { stops += 1; stops > 1 }
+        assert none is .None
+        let got: Vec<(u64, u64)> = []
+        serve_searches(lookups) { move msg =>
+            if msg is .Found { id, found } { got.push((id, found.lines.len())) }
+            std.sync.Channel.close(lookups)
+        }
+        let _ = std.sync.Channel.into_vec(move lookups)
+        assert got == [(2, 3)]
+    }
+}

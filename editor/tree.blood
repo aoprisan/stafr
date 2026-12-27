@@ -160,6 +160,11 @@ priv fn on_tree_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } 
     let ctrl = key.mods == terminal.MOD_CTRL
     if ctrl && (key.code == 'q' || key.code == 'o' || key.code == 'n' || key.code == 'p') { return false }
     if ctrl && key.code == 's' { return a.file.is_none() }
+    // Without a file there is only the project to search.
+    if key.code == 'f' && (key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) || (ctrl && a.file.is_none())) {
+        open_search(mut a, "")
+        return true
+    }
     if key.mods == 0 && on_plain_key(mut a, key.code) { return true }
     // Letters look for a file by its name.
     if (key.mods & ~terminal.MOD_SHIFT) == 0 && key.code > ' ' && !(key.code >= 0xE000 && key.code <= 0xF8FF) && !terminal.is_term_hazard(key.code) {

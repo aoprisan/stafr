@@ -25,6 +25,8 @@ pub enum Msg {
     CheckDone { id: u64, outcome: Outcome }
     /// From assist.blood.
     Answered { id: u64, answer: Answer }
+    /// From search.blood.
+    Found { id: u64, found: Findings }
     /// Unsaved text can't be kept.
     NotKept { why: str }
 }

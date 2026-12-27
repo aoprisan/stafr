@@ -103,7 +103,7 @@ What you can call on an `Editor`:
 | Words | `complete` |
 | Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines`, `select_lines`, `delete_lines`, `open_line`, `new_line` |
 | Hiding lines | `toggle_lines`, `hide_blocks`, `hide_lines`, `show_lines`, `show_all_lines`, `is_hidden`, `hidden_count` |
-| Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `replace_match`, `replace_all`, `goto_bracket` |
+| Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `find_ranges`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
 | Keys | `handle_key` |
 
@@ -165,6 +165,7 @@ Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the s
 | Key | Does |
 |---|---|
 | Ctrl-F | Find, ignoring case. Enter or Down goes to the next match, Shift-Enter or Up to the previous one. |
+| Ctrl-Shift-F, or Ctrl-F twice | Find in all files of the project. Up and Down choose a line, and Enter goes there. |
 | F3, Shift-F3 | Next or previous match, also after closing the search |
 | Ctrl-R or Ctrl-H | Find and replace. Tab moves between the two rows. In the second, Enter replaces the selected match. Ctrl-R again replaces all of them. |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
@@ -219,7 +220,7 @@ The answers come from [auga](https://github.com/aoprisan/auga), which is built i
 
 The tree stays next to the text, with the open file in bold, until Ctrl-B hides it. In a terminal narrower than 64 columns it covers the text while you use it. It reads the folder again each time you go to it.
 
-If you started with a file instead, the tree and Ctrl-P show the Blood workspace or package around it, or else its Git repository, or else its folder. Ctrl-O with a folder changes the project.
+If you started with a file instead, the tree, Ctrl-P and Ctrl-Shift-F use the Blood workspace or package around it, or else its Git repository, or else its folder. Ctrl-O with a folder changes the project.
 
 Both leave out hidden files and those that Git ignores, and stop at 20,000 files. One file is open at a time.
 

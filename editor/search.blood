@@ -1,0 +1,181 @@
+/// Finding text in all files of the project, away from the thread that draws and reads keys.
+namespace editor
+
+/// Where a search stops. More lines than this help nobody.
+const MOST_FOUND: u64 = 1000
+
+/// Larger files are left out. They are seldom written by hand.
+const MOST_SEARCHED: u64 = 5_000_000
+
+/// Characters to show of a line before the text that was found, if that is far into it.
+const BEFORE: u64 = 24
+
+/// Text to look for. The answer carries its `id`.
+pub struct Lookup {
+    pub id: u64
+    /// The full path of the folder to search.
+    pub root: str
+    pub query: str
+    /// The full path of the open file and its text, if that isn't saved.
+    pub unsaved: Option<(str, str)> = .None
+    /// Whether files may have come and gone since the last one.
+    pub reread: bool = false
+}
+
+/// The lines with the text, in the order of their files.
+pub struct Findings {
+    /// The path from the folder and the line number, and then the line, for each.
+    pub names: Vec<str> = []
+    pub lines: Vec<str> = []
+    /// Where the text is in each of `lines`.
+    pub marks: Vec<stafr.Range> = []
+    /// Where it starts.
+    pub places: Vec<Place> = []
+    /// Whether there is more, in lines or in files that weren't searched.
+    pub cut_short: bool = false
+}
+
+/// Adds the lines of the file `name` that hold what `l` looks for.
+priv fn look_in(mut out: Findings, l: Lookup, name: str, text: str) {
+    let line = 1u64
+    let start = 0u64
+    let at = 0u64
+    let done = 0u64
+    for m in stafr.find_ranges(text, l.query) {
+        // One row for each line, however often it is in there.
+        if m.start < done { continue }
+        if out.lines.len() == MOST_FOUND { out.cut_short = true; return }
+        while std.text.find_byte_in(text, at, m.start, '\n') < m.start {
+            at = std.text.find_byte_in(text, at, m.start, '\n') + 1
+            start = at
+            line += 1
+        }
+        done = std.text.find_byte_in(text, m.end, text.len(), '\n')
+        out.places.push(Place { path: std.path.join(l.root, name), line, column: std.text.char_count(text[start..m.start]) + 1 })
+        out.names.push("$name:$line")
+        // Without the indent, unless that is what was looked for.
+        let from = start
+        while from < m.start && (text.byte(from) == ' ' || text.byte(from) == '\t') { from += 1 }
+        let lead = text[from..m.start].clone()
+        let long = std.text.char_count(lead)
+        if long > 2 * BEFORE {
+            let skip = 0u64
+            for _ in 0..long - BEFORE { skip += std.text.decode_char(lead, skip).len }
+            lead = "…${lead[skip..lead.len()]}"
+        }
+        out.marks.push(stafr.Range { start: lead.len(), end: lead.len() + m.end - m.start })
+        out.lines.push("$lead${std.text.trim_end(text[m.start..done])}")
+    }
+}
+
+/// Searches `files`, or nothing if `stop` says that something newer came.
+priv fn look_for(l: Lookup, files: Picker, stop: || -> bool) -> Option<Findings> needs { std.sys.Fs } {
+    let out = Findings { cut_short: files.cut_short }
+    for name in files.files {
+        if stop() { return .None }
+        if out.lines.len() == MOST_FOUND { out.cut_short = true; break }
+        let path = std.path.join(l.root, name)
+        if l.unsaved is .Some((open, text)) && open == path { look_in(mut out, l, name, text); continue }
+        // A link leads to a file that is searched under its own name, or is not of this project.
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_SEARCHED) ?? { continue }
+        let bytes = std.bytes.Bytes.into_vec(move raw)
+        // Not text.
+        if std.bytes.find_byte_opt(bytes, 0) is .Some(_) { continue }
+        let text = std.text.from_utf8_slice(bytes) ?? { continue }
+        look_in(mut out, l, name, text)
+    }
+    .Some(move out)
+}
+
+/// Serves searches until the channel closes. Only the newest one gets an answer, and it ends a
+/// running one. `report` runs on this thread.
+pub fn serve_searches(lookups: std.sync.Channel<Lookup>, report: |move Msg| -> ()) needs { std.sys.Fs } {
+    let files = Picker {}
+    let root = ""
+    // Kept until the files have been listed.
+    let reread = true
+    loop {
+        let l = try { lookups.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        reread = reread || l.reread
+        while lookups.len() > 0 {
+            if lookups.try_recv() is .Ok(newer) { reread = reread || newer.reread; l = newer }
+        }
+        if reread || l.root != root {
+            files = list_files(l.root)
+            root = l.root.clone()
+            reread = false
+        }
+        let found = look_for(l, files) { lookups.len() > 0 || lookups.is_closed() }
+        if found is .Some(f) { report(.Found { id: l.id, found: f.clone() }) }
+    }
+}
+
+/// Opens the prompt to search the project for `query`, or for what was searched last.
+priv fn open_search(mut a: App, query: str) needs { std.sys.Fs } {
+    let text = if query == "" { a.search.query.clone() } else { query.clone() }
+    a.editor.search("")
+    a.in_with = false
+    a.search.root = a.project.clone() ?? project_of(a.file.path)
+    a.search.reread = true
+    a.prompt = .Search
+    a.picker = Picker {}
+    a.entry = tui.TextInputState.single_line().with_text(text)
+    a.look()
+}
+
+/// Asks for the text in the prompt. The old list stays until the answer comes.
+pub fn App.look(mut a: App) {
+    let query = a.entry.text().clone()
+    a.search.last += 1
+    if query != a.search.query { a.search.chosen = 0 }
+    a.search.query = query.clone()
+    a.search.waits = query != ""
+    if query == "" { a.picker = Picker {}; a.lookup = .None; return }
+    // One that was never handed over may have asked for the files to be listed.
+    let reread = a.search.reread || (if a.lookup is .Some(old) { old.reread } else { false })
+    let unsaved: Option<(str, str)> = if a.modified() { .Some((a.file.path.clone(), a.editor.text().to_owned())) } else { .None }
+    a.lookup = .Some(Lookup { id: a.search.last, root: a.search.root.clone(), query, unsaved, reread })
+    a.search.reread = false
+}
+
+/// The search as it is on the screen.
+pub struct Search {
+    pub query: str = ""
+    priv root: str = ""
+    /// The newest question. Answers to others come too late.
+    priv last: u64 = 0
+    priv waits: bool = false
+    priv reread: bool = true
+    /// The row that was chosen last, to go on from there.
+    priv chosen: u64 = 0
+}
+
+priv fn on_found(mut a: App, id: u64, move found: Findings) {
+    if id != a.search.last || !(a.prompt is .Search) { return }
+    a.search.waits = false
+    a.picker = Picker { files: found.lines.clone(), names: found.names.clone(), marks: found.marks.clone(), places: found.places.clone(), cut_short: found.cut_short }
+    a.picker.filter("")
+    if a.picker.shown.len() > 0 { a.picker.chosen = std.num.min<u64>(a.search.chosen, a.picker.shown.len() - 1) }
+}
+
+/// Goes to the chosen line, with the text selected there.
+priv fn go_to_found(mut a: App) needs { std.sys.Fs } {
+    let at = a.picker.chosen
+    let to = a.picker.places[at].clone()
+    let length = a.picker.marks[at].end - a.picker.marks[at].start
+    a.search.chosen = at
+    a.last_find = a.search.query.clone()
+    a.close_prompt()
+    jump(mut a, to)
+    if a.question is .None && a.file.path == to.path {
+        let from = a.editor.caret()
+        a.editor.select(from, from + length)
+    }
+}
+
+/// What the prompt says about the list.
+priv fn search_hint(a: App) -> str {
+    if a.entry.is_empty() { return "Type text to find in all files, Esc: close" }
+    if a.picker.shown.len() > 0 { return a.picker.hint() }
+    if a.search.waits { "Searching" } else { "No matches, Esc: close" }
+}

@@ -10,7 +10,7 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 ## Layout
 
 - `stafr/`: the widget library. No file system access or process spawning.
-- `editor/`: the binary, with files, compiler checks, key bindings and Blood's colours. Its language features are in `assist.blood` (questions and answers, on a thread of its own) and `aid.blood` (keys and what is on the screen). `tree.blood` is the project tree, and `keys.blood` evens out what terminals send.
+- `editor/`: the binary, with files, compiler checks, key bindings and Blood's colours. Its language features are in `assist.blood` (questions and answers, on a thread of its own) and `aid.blood` (keys and what is on the screen). `search.blood` finds text in all files, also on its own thread. `tree.blood` is the project tree, and `keys.blood` evens out what terminals send.
 - `example/`: the README's example. `just gate` checks that both are the same.
 - `licenses/blood/`: Blood's notices, which each release must include. Copy them again when the toolchain changes.
 - `tools/release-cc`: the compiler wrapper for release builds. `tools/draft-release`: puts packages into a draft release.

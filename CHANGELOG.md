@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**The editor**
+- Finds text in all files of the project, with Ctrl-Shift-F, or Ctrl-F twice.
+
+**The widget**
+- New: `find_ranges` gives the matches in any text, as `search` finds them.
+
 ## 0.5.0
 
 A project tree, and the keys of VS Code and Zed. Still for Blood 0.0.23.
