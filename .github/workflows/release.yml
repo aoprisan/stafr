@@ -1,6 +1,6 @@
-# A tag `vX.Y.Z` builds the program for each platform and makes a draft release. It goes public only
-# when someone publishes the draft. If GitHub has no Mac free, the draft is made without the macOS
-# package, and `just add-macos` adds it from a Mac. A pull request that touches the build only makes the archives.
+# A tag `vX.Y.Z` builds the program for Linux and makes a draft release. `just add-macos` adds the macOS
+# package from a Mac, since GitHub's own keep us waiting. It goes public only when someone publishes the
+# draft. A pull request that touches the build only makes the archives.
 name: release
 on:
   push:
@@ -19,7 +19,6 @@ jobs:
         include:
           - { runner: ubuntu-24.04, platform: linux-x86_64 }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { runner: macos-15, platform: macos-arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -41,7 +40,6 @@ jobs:
           mkdir try && tar -xzf dist/*.tar.gz -C try
           try/*/stafr --version
       - name: Try it on the oldest supported Linux
-        if: runner.os == 'Linux'
         run: |
           for image in ubuntu:22.04 debian:12; do
             docker run --rm -v "$(echo "$PWD"/try/*):/try:ro" "$image" /try/stafr --version
@@ -53,7 +51,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: always() && github.event_name == 'push'
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -75,11 +73,4 @@ jobs:
           for platform in linux-x86_64 linux-arm64; do
             test -f "dist/stafr-$version-$platform.tar.gz" || { echo "::error::No $platform package of $TAG"; exit 1; }
           done
-          if ! test -f "dist/stafr-$version-macos-arm64.tar.gz"; then
-            # A job that never got a machine has no steps. One that failed has some, and blocks the release.
-            steps=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.name | contains("macos-arm64")) | .steps | length] | add')
-            test "$steps" = 0 || { echo "::error::The macOS build failed"; exit 1; }
-            echo "::warning::GitHub had no Mac for this build. On a Mac, check out $TAG and run: just add-macos"
-          fi
           tools/draft-release "$TAG" dist/*.tar.gz

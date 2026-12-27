@@ -57,7 +57,7 @@ package PLATFORM:
     cp -R bin/stafr LICENSE README.md CHANGELOG.md licenses "dist/$name/"
     tar -czf "dist/$name.tar.gz" -C dist "$name"
 
-# Adds the macOS package to a draft release that CI made without it. Run it on a Mac, at the tag.
+# Adds the macOS package to the draft release that CI made. Run it on a Mac, at the tag.
 add-macos:
     #!/usr/bin/env bash
     set -euo pipefail

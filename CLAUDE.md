@@ -20,7 +20,7 @@ A small terminal code editor for Blood, written in Blood. The real product is th
 
 - `just gate` must pass before a commit. Stop for review after each phase.
 - A bare `fn` or `struct` is public today. Mark helpers `priv`. A `priv` free function works across the files of a package, a `priv` method only within its file.
-- To release: change the version everywhere `just version` looks, merge, then push a tag `vX.Y.Z`. CI makes a draft release, which the owner publishes. If GitHub had no Mac, the draft says that the macOS package is missing: run `just add-macos` on a Mac at the tag.
+- To release: change the version everywhere `just version` looks, merge, then push a tag `vX.Y.Z`. CI makes a draft release with the Linux packages. Then run `just add-macos` on a Mac at the tag, and the owner publishes it. Nothing runs on GitHub's Macs: they keep us waiting.
 - Test every feature headlessly with `tui.TestApp`. Use `std.sys.MemFs` for file tests.
 - Use `std.Tape` property tests for undo and highlight ranges. Allow for the undo history limit.
 - Include Romanian letters and emoji in test data.
