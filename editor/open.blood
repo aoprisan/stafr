@@ -31,6 +31,7 @@ priv fn open_place(mut a: App, to: Place) needs { std.sys.Fs } {
             a.editor.goto_line(to.line, to.column)
             a.file = move file
             a.saved = move text
+            forget_aid(mut a)
             want_check(mut a)
             a.look_for_copy()
         },

@@ -77,6 +77,14 @@ pub fn palette_for<Msg>(v: tui.View<Msg>) -> Palette {
 /// Gutter width in cells: the last line number, a problem sign before it and a space after.
 priv fn gutter_width(lines: u64) -> u64 { std.text.decimal_len(lines) + 2 }
 
+/// The cell of the caret in the widget as last drawn, as column and row from 0. It is for placing
+/// something next to the caret, such as a list of words.
+pub fn Editor.caret_cell<H: Highlighter>(e: Editor<H>) -> (u64, u64) {
+    let row = caret_row(e)
+    let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
+    (gutter_width(e.starts.len()) + col - std.num.min<u64>(col, e.left), row - std.num.min<u64>(row, e.top))
+}
+
 /// Moves `first` as little as needed to bring `at` into `first..first + size`.
 priv fn follow(mut first: u64, at: u64, size: u64) {
     if at < first { first = at }

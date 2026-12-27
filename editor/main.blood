@@ -58,7 +58,9 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let inbox = std.sync.Channel.unbounded<Msg>()
     let requests = std.sync.Channel.unbounded<Request>()
     let keeps = std.sync.Channel.unbounded<Keep>()
+    let asks = std.sync.Channel.unbounded<Ask>()
     let folder = state.keep_in.clone()
+    let env = std.sys.Env.snapshot()
     // Another process may have had the same number before.
     let id = "${std.os.current_pid()}-${std.sys.Clock.now()}"
     let code = scope {
@@ -74,13 +76,24 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
                 let _ = waker.wake()
             }
         }
+        let helper = fork {
+            serve_asks(asks, env) { move msg =>
+                let _ = inbox.send(move msg)
+                let _ = waker.wake()
+            }
+        }
         let code = tui.run(
             mut rt, mut state, config, wake, inbox,
             { mut a, mut v => a.draw(mut v) },
-            { mut a, move msg => a.on_message(move msg) },
+            { mut a, move msg =>
+                let action = a.on_message(move msg)
+                // An answer may lead to another file, which gets checked.
+                hand_over(mut a, requests, asks)
+                action
+            },
             { mut a, event, rx =>
                 let action = a.on_event(event, rx)
-                if a.request.take() is .Some(request) { let _ = requests.try_send(request) }
+                hand_over(mut a, requests, asks)
                 if a.to_clipboard.take() is .Some(text) {
                     if !copy_out(terminal.clip_seq_for(text, caps.mux)) { a.note = "Only copied for Ctrl-V here" }
                 }
@@ -94,13 +107,22 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
         std.tasks.Task.join_ok(move keeper)
         std.sync.Channel.close(requests)
         std.tasks.Task.join_ok(move checker)
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move helper)
         code
     }
     let _ = std.sync.Channel.into_vec(move requests)
     let _ = std.sync.Channel.into_vec(move inbox)
     let _ = std.sync.Channel.into_vec(move keeps)
+    let _ = std.sync.Channel.into_vec(move asks)
     terminal.WakeChannel.close(move wake)
     code.to_u8()
+}
+
+/// Hands what the program wants to know to the threads that find out.
+priv fn hand_over(mut a: App, requests: std.sync.Channel<Request>, asks: std.sync.Channel<Ask>) {
+    if a.request.take() is .Some(request) { let _ = requests.try_send(request) }
+    if a.ask.take() is .Some(ask) { let _ = asks.try_send(ask) }
 }
 
 /// Sends the terminal a request to put text on its clipboard. Returns false if that failed. The

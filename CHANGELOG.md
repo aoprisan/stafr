@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**The editor**
+- Offers what can follow after a dot, with types, and shows the call around the caret. Ctrl-Space asks for the list anywhere in Blood code, and finishes words from the file where nothing is known.
+- F1 says what a name means, F12 goes to its declaration and Alt-, comes back. Shift-F12 lists where a name is used, F4 lists the project's declarations, and F2 renames a local.
+
+**The widget**
+- New: `Editor.replace_ranges` makes several replacements as one undo step, and `Editor.caret_cell` tells where the caret is on the screen.
+
 ## 0.3.0
 
 For Blood 0.0.23.

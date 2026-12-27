@@ -2,7 +2,7 @@
 
 ## Package boundaries
 
-Keep the reusable widget in `stafr/`. Use only public `tui` APIs. Handle file access, child processes, compiler checks, and application key bindings in `editor/`. Keep `example/` synchronized with the README. Record design decisions and measurements in `docs/DESIGN.md`.
+Keep the reusable widget in `stafr/`. Use only public `tui` APIs. Handle file access, child processes, compiler checks, language features (through the `auga` library), and application key bindings in `editor/`. Keep `example/` synchronized with the README. Record design decisions and measurements in `docs/DESIGN.md`.
 
 ## Development commands
 

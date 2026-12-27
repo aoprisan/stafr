@@ -15,7 +15,7 @@ mkdir -p ~/.local/bin
 cp "stafr-0.3.0-$platform/stafr" ~/.local/bin/
 ```
 
-Then run `stafr` in a project, or `stafr FILE`. It needs nothing else, except `blood` for the errors after saving.
+Then run `stafr` in a project, or `stafr FILE`. It needs nothing else, except an installed `blood` for the errors after saving and for what `std` and packages offer.
 
 If your shell can't find `stafr`, add this line to its startup file (`~/.zshrc` on macOS, `~/.bashrc` on most Linux systems) and open a new terminal:
 
@@ -97,8 +97,8 @@ What you can call on an `Editor`:
 
 | For | Functions |
 |---|---|
-| Text | `text`, `revision`, `set_text`, `insert`, `paste`, `line_count` |
-| Caret | `caret`, `position`, `goto`, `goto_line` |
+| Text | `text`, `revision`, `set_text`, `insert`, `replace_ranges`, `paste`, `line_count` |
+| Caret | `caret`, `position`, `caret_cell`, `goto`, `goto_line` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
 | Words | `complete` |
 | Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines` |
@@ -141,7 +141,14 @@ To add it to your project, for Blood 0.0.23, put this in `package.blood` and run
 | Tab, Shift-Tab | Indent or unindent the selected lines. Without a selection, Tab inserts four spaces. |
 | Alt-Up, Alt-Down | Move the line, or the selected lines |
 | Ctrl-D | Duplicate the line, or the selected lines |
-| Ctrl-Space, Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
+| Ctrl-Space | List what can be written here (`.blood` files). Elsewhere, and where nothing is known, the same as Alt-/. |
+| Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
+| F1 | Say what the name at the caret means (this and the next five: `.blood` files) |
+| F12 or Alt-. | Go to where the name is declared |
+| Alt-, | Go back to where you were before that |
+| Shift-F12 or Alt-? | List where the name is used |
+| F2 or Alt-R | Rename the local at the caret |
+| F4 or Alt-S | List what the project declares, this file first |
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
 | Ctrl-] | Go to the matching bracket |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
@@ -153,6 +160,16 @@ To add it to your project, for Blood 0.0.23, put this in `package.blood` and run
 | Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end |
 
 Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not every terminal allows it, and tmux needs `set -g allow-passthrough on`. Ctrl-V pastes what you last copied in `stafr`. For text from other programs, use your terminal's own paste key.
+
+## Help with Blood code
+
+In `.blood` files, a dot opens a list of what can follow, with its types. Type to narrow it down, move with Up and Down, take a word with Enter or Tab, and close it with Esc. Inside a call, its signature shows next to the caret, with the current parameter underlined.
+
+The answers come from [auga](https://github.com/aoprisan/auga), which is built in. It reads the project around the file, the declarations of `std` and of the packages you use, and the text on the screen, saved or not. It says nothing where it isn't sure.
+
+- **Renaming** works on locals: parameters, `let` names and the like. If it can't be sure of every place, it refuses and says why.
+- **Lists** of uses and declarations work like the file list: type part of a line, then press Enter to go there.
+- **Other files** count as they are on disk. They are read again after a save and when you open a file.
 
 ## Projects
 

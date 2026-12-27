@@ -324,7 +324,7 @@ fn open_checked(text: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError }
     r
 }
 
-fn Rig.finish(mut r: Rig, id: u64, move outcome: Outcome) {
+fn Rig.finish(mut r: Rig, id: u64, move outcome: Outcome) needs { std.sys.Fs } {
     let _ = r.app.on_message(.CheckDone { id, outcome: move outcome })
     r.draw()
 }
@@ -394,7 +394,7 @@ test "counts errors in this file and others" {
 /// named pipe that comes after it, and hangs.
 const SCRIPT: [str; 3] = ["sh", "-c", "case $$PWD in /) echo > $$0; sleep 60;; *) echo '{\"ok\":true,\"diagnostics\":[]}'; exit 1;; esac"]
 
-fn ask(id: u64, root: str) -> Request { Request { id, root: root.clone(), path: "a.blood" } }
+fn check_request(id: u64, root: str) -> Request { Request { id, root: root.clone(), path: "a.blood" } }
 
 test "a newer request replaces a running check, and closing stops one" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -409,12 +409,12 @@ test "a newer request replaces a running check, and closing stops one" {
         let begun = std.perf.now_ns()
         let first = scope {
             let checker = fork { serve_checks(requests, script) { move msg => let _ = results.send(move msg) } }
-            let _ = requests.try_send(ask(1, "/"))
+            let _ = requests.try_send(check_request(1, "/"))
             // Returns once the check has started and written to the pipe.
             let _ = std.sys.Fs.read(pipe) ?? []
-            let _ = requests.try_send(ask(2, "/usr"))
+            let _ = requests.try_send(check_request(2, "/usr"))
             let first = results.recv_timeout(20_000_000_000)
-            let _ = requests.try_send(ask(3, "/"))
+            let _ = requests.try_send(check_request(3, "/"))
             let _ = std.sys.Fs.read(pipe) ?? []
             std.sync.Channel.close(requests)
             std.tasks.Task.join_ok(move checker)
@@ -433,13 +433,13 @@ test "a missing compiler is reported, not fatal" {
     provide { std.sys.SystemProcess } {
         let requests = std.sync.Channel.unbounded<Request>()
         let results: Vec<str> = []
-        let _ = requests.try_send(ask(1, "/"))
+        let _ = requests.try_send(check_request(1, "/"))
         std.sync.Channel.close(requests)
         serve_checks(requests, ["no-such-stafr-compiler"]) { move msg =>
             match move msg {
                 .CheckDone { outcome: .Failed { why }, .. } => results.push(why),
                 .CheckDone { outcome: .Checked { .. }, .. } => results.push("checked"),
-                .NotKept { .. } => {},
+                _ => {},
             }
         }
         let _ = std.sync.Channel.into_vec(move requests)

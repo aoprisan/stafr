@@ -1,0 +1,397 @@
+/// Help while writing Blood: what can follow, the call around the caret, and going to declarations.
+/// This is the part on the screen. The answers come from assist.blood.
+namespace editor
+
+/// Rows for the words on offer.
+const WORD_ROWS: u64 = 8
+
+/// How many places Alt-, can go back.
+const MOST_BACK: u64 = 100
+
+/// Words that fit at the caret, in a list under it.
+pub struct Offers {
+    /// Everything that could stand here, best first.
+    priv all: Vec<auga.Item> = []
+    /// Indices of those that start like what is typed. The list is open while there are any.
+    pub shown: Vec<u64> = []
+    pub chosen: u64 = 0
+    priv top: u64 = 0
+    /// Where the word starts.
+    priv from: u64 = 0
+}
+
+pub struct Aid {
+    pub offers: Offers = Offers {}
+    /// The call around the caret, once one was typed.
+    pub call: Option<auga.Help> = .None
+    /// Lines about a name, until the next key.
+    pub info: Vec<str> = []
+    /// Words have been asked for: by hand (true) or by typing a dot.
+    priv waiting: Option<bool> = .None
+    /// The newest question, and the text and caret it was about. Other answers come too late.
+    priv last: u64 = 0
+    priv rev: u64 = 0
+    priv caret: u64 = 0
+    /// Files on disk may have changed since the last question.
+    priv stale: bool = true
+    /// Where the caret was before each jump.
+    priv back: Vec<Place> = []
+}
+
+priv fn knows_code(a: App) -> bool { a.file.language() == "blood" }
+
+/// Puts away what is about the text as it was. Questions keep their numbers.
+priv fn forget_aid(mut a: App) {
+    a.aid.offers = Offers {}
+    a.aid.call = .None
+    a.aid.info = []
+    a.aid.waiting = .None
+    a.aid.last += 1
+}
+
+/// Hands a question about the caret's place to the program.
+priv fn ask(mut a: App, move what: Asked) {
+    a.aid.last += 1
+    a.aid.rev = a.editor.revision()
+    a.aid.caret = a.editor.caret()
+    // One that was never handed over may have asked for the files to be read.
+    let reread = a.aid.stale || (if a.ask is .Some(old) { old.reread } else { false })
+    a.ask = .Some(Ask { id: a.aid.last, path: a.file.path.clone(), text: a.editor.text().to_owned(), at: a.aid.caret, what: move what, reread })
+    a.aid.stale = false
+}
+
+/// Asks what a key wants to know. Only Blood code has answers.
+priv fn ask_by_key(mut a: App, move what: Asked) {
+    if !knows_code(a) { a.note = "This only works in .blood files"; return }
+    a.aid.waiting = .None
+    a.note = "Looking"
+    ask(mut a, move what)
+}
+
+/// Offers words for the caret's place.
+priv fn ask_words(mut a: App, by_hand: bool) {
+    a.aid.waiting = .Some(by_hand)
+    ask(mut a, .Typing { words: true })
+}
+
+/// Handles a key that belongs to this file. Returns false for any other.
+priv fn on_aid_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let had_info = a.aid.info.len() > 0
+    a.aid.info = []
+    if a.aid.offers.shown.len() > 0 && on_offer_key(mut a, key) { return true }
+    if key.code == terminal.KEY_ESCAPE && (had_info || a.aid.call is .Some(_)) { a.aid.call = .None; return true }
+    let f1 = terminal.KEY_F1
+    let alt = key.mods == terminal.MOD_ALT
+    let alt_shift = key.mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)
+    if key.code == f1 && key.mods == 0 { ask_by_key(mut a, .Meaning); return true }
+    // The signs that Emacs uses. Terminals differ in how they send Alt-?.
+    if (key.code == f1 + 11 && key.mods == terminal.MOD_SHIFT) || ((alt || alt_shift) && key.code == '?') || (alt_shift && key.code == '/') {
+        ask_by_key(mut a, .Uses)
+        return true
+    }
+    if (key.code == f1 + 11 && key.mods == 0) || (alt && key.code == '.') { ask_by_key(mut a, .Declaration); return true }
+    if alt && key.code == ',' { go_back(mut a); return true }
+    if (key.code == f1 + 3 && key.mods == 0) || (alt && key.code == 's') { ask_by_key(mut a, .Symbols); return true }
+    if (key.code == f1 + 1 && key.mods == 0) || (alt && key.code == 'r') { ask_by_key(mut a, .CanRename); return true }
+    if key.mods == terminal.MOD_CTRL && key.code == ' ' && knows_code(a) { ask_words(mut a, true); return true }
+    false
+}
+
+/// Finishes the word before the caret from words in the file.
+priv fn finish_word(mut a: App) {
+    a.note = if a.editor.complete() is .Some((number, count)) {
+        if number == 0 { "As typed" } else { "Word $number of $count" }
+    } else {
+        "No word to finish"
+    }
+}
+
+/// Handles a key while words are on offer.
+priv fn on_offer_key(mut a: App, key: tui.KeyEvent) -> bool {
+    if key.code == terminal.KEY_ESCAPE { a.aid.offers = Offers {}; return true }
+    let count = a.aid.offers.shown.len()
+    if key.mods == terminal.MOD_CTRL && key.code == ' ' { a.aid.offers.chosen = (a.aid.offers.chosen + 1) % count; return true }
+    if key.mods != 0 { return false }
+    if key.code == terminal.KEY_DOWN { a.aid.offers.chosen = std.num.min<u64>(a.aid.offers.chosen + 1, count - 1); return true }
+    if key.code == terminal.KEY_UP { if a.aid.offers.chosen > 0 { a.aid.offers.chosen -= 1 }; return true }
+    if key.code != terminal.KEY_ENTER && key.code != terminal.KEY_TAB { return false }
+    let word = a.aid.offers.all[a.aid.offers.shown[a.aid.offers.chosen]].label.clone()
+    a.editor.select(a.aid.offers.from, a.editor.caret())
+    a.editor.insert(word)
+    a.aid.offers = Offers {}
+    true
+}
+
+priv fn in_name(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// Where the name that ends at byte `at` starts.
+priv fn name_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && in_name(text.byte(from - 1)) { from -= 1 }
+    from
+}
+
+/// Keeps the words that start like the one being typed. Closes the list if there are none.
+priv fn narrow(mut a: App) {
+    let caret = a.editor.caret()
+    let text = a.editor.text()
+    let shown: Vec<u64> = []
+    if caret >= a.aid.offers.from && name_start(text, caret) == a.aid.offers.from {
+        let typed = text[a.aid.offers.from..caret].clone()
+        let start = std.text.ascii_lower_str(typed)
+        for i in 0..a.aid.offers.all.len() {
+            let label = a.aid.offers.all[i].label.clone()
+            if std.text.ascii_lower_str(label).starts_with(start) && label != typed { shown.push(i) }
+        }
+    }
+    a.aid.offers.shown = move shown
+    a.aid.offers.chosen = 0
+    a.aid.offers.top = 0
+}
+
+/// Brings the list and the call up to date after a key. `rev` and `caret` are from before it.
+priv fn follow_key(mut a: App, key: tui.KeyEvent, rev: u64, caret: u64) {
+    if !knows_code(a) || !(a.question is .None) || !(a.prompt is .None) {
+        a.aid.offers = Offers {}
+        a.aid.call = .None
+        a.aid.waiting = .None
+        return
+    }
+    let edited = a.editor.revision() != rev
+    let at = a.editor.caret()
+    if !edited && at == caret { return }
+    if a.aid.offers.shown.len() > 0 { if edited { narrow(mut a) } else { a.aid.offers = Offers {} } }
+    let text = a.editor.text()
+    let plain = (key.mods & ~terminal.MOD_SHIFT) == 0
+    // Moving away gives up on words that were asked for.
+    let still = a.aid.waiting is .Some(_) && edited && at > 0 && in_name(text.byte(at - 1))
+    let by_hand = a.aid.waiting ?? false
+    let dot = edited && plain && key.code == '.' && at > 0 && text.byte(at - 1) == '.' && !(at > 1 && text.byte(at - 2) == '.')
+    let calls = a.aid.call is .Some(_) || (edited && plain && (key.code == '(' || key.code == ','))
+    if dot || still {
+        ask_words(mut a, by_hand && still)
+    } else {
+        a.aid.waiting = .None
+        if calls { ask(mut a, .Typing { words: false }) }
+    }
+}
+
+/// Takes an answer from the worker.
+priv fn on_answer(mut a: App, id: u64, move answer: Answer) needs { std.sys.Fs } {
+    if id != a.aid.last || a.editor.revision() != a.aid.rev || a.editor.caret() != a.aid.caret { return }
+    // It came too late for someone who has begun something else.
+    if !(a.question is .None) || !(a.prompt is .None) { return }
+    if a.note == "Looking" { a.note = "" }
+    match move answer {
+        .Typing { words, call } => {
+            a.aid.call = move call
+            if words is .Some(list) { offer(mut a, list) }
+        },
+        .Meaning { text, doc } => { a.aid.info = info_lines(text, doc) },
+        .Declaration { place } => jump(mut a, place),
+        .Places { lines, places } => {
+            a.picker = Picker { files: move lines, places: move places }
+            a.prompt = .Places
+            a.entry = tui.TextInputState.single_line()
+            a.picker.filter("")
+        },
+        .CanRename { range } => {
+            a.prompt = .Rename
+            a.entry = tui.TextInputState.single_line().with_text(a.editor.text()[range.start..range.end].clone())
+        },
+        .Rename { changes } => {
+            let _ = a.editor.replace_ranges(changes)
+            a.note = if changes.len() == 1 { "Renamed 1 place" } else { "Renamed ${changes.len()} places" }
+        },
+        .Nothing { why } => { a.note = why },
+    }
+}
+
+/// Opens the list with `words`, unless none fits. By hand, words from the file come instead then.
+priv fn offer(mut a: App, words: Vec<auga.Item>) {
+    let by_hand = a.aid.waiting ?? false
+    a.aid.waiting = .None
+    let list = words.clone()
+    list.sort_by(|a: auga.Item, b: auga.Item| -> std.Ordering {
+        let (x, y) = (place_of(a.sort), place_of(b.sort))
+        if x == y { a.label.cmp(b.label) } else { x.cmp(y) }
+    })
+    a.aid.offers = Offers { all: move list, from: name_start(a.editor.text(), a.editor.caret()) }
+    narrow(mut a)
+    if by_hand && a.aid.offers.shown.len() == 0 { finish_word(mut a) }
+}
+
+/// What is nearest comes first: locals and fields, then methods, then names, keywords and modules.
+priv fn place_of(sort: auga.Sort) -> u64 {
+    match sort {
+        .Variable | .Field | .Variant => 0,
+        .Method => 1,
+        .Function | .Type | .Enum | .Trait | .Constant => 2,
+        .Keyword => 3,
+        .Module => 4,
+    }
+}
+
+/// Goes to a place in this file or another, and remembers this one for `go_back`.
+priv fn jump(mut a: App, to: Place) needs { std.sys.Fs } {
+    if a.aid.back.len() == MOST_BACK { a.aid.back = a.aid.back[1..MOST_BACK].to_vec() }
+    a.aid.back.push(here(a))
+    a.aid.call = .None
+    visit(mut a, to)
+}
+
+priv fn here(a: App) -> Place {
+    let (line, column) = a.editor.position()
+    Place { path: a.file.path.clone(), line, column }
+}
+
+priv fn visit(mut a: App, to: Place) needs { std.sys.Fs } {
+    if to.path == a.file.path { a.editor.goto_line(to.line, to.column); return }
+    go_to(mut a, Place { path: short_path(a.file, to.path), ..to })
+}
+
+priv fn go_back(mut a: App) needs { std.sys.Fs } {
+    if (try a.aid.back.pop()) is .Ok(to) { visit(mut a, to) } else { a.note = "Nowhere to go back to" }
+}
+
+/// What the box about a name says, one paragraph for each item. In the source, a paragraph is broken
+/// into lines that rarely fit the box. Lists, tables and code keep theirs.
+priv fn info_lines(text: str, doc: str) -> Vec<str> {
+    let out: Vec<str> = [text.clone()]
+    if doc == "" { return out }
+    let joins = false
+    let code = false
+    for line in doc.lines() {
+        let fence = line.starts_with("```")
+        let prose = !code && !fence && line != "" && !std.text.contains(" -*#|>", line[0..first_len(line)])
+        if joins && prose { out[out.len() - 1].push(" $line") } else { out.push(line.clone()) }
+        if fence { code = !code }
+        joins = prose
+    }
+    out
+}
+
+/// Bytes of the first letter of `s`, which isn't empty.
+priv fn first_len(s: str) -> u64 {
+    let end = 1u64
+    while !s.is_char_boundary(end) { end += 1 }
+    end
+}
+
+/// Cells that `s` takes.
+priv fn cells(s: str) -> u64 { ui.tokens.str_width_with(s, .Unicode) }
+
+/// Splits a line between words, into rows of at most `width` cells.
+priv fn wrap_line(line: str, width: u64, mut out: Vec<str>) {
+    let row = ""
+    for word in line.split(" ") {
+        if row != "" && cells(row) + 1 + cells(word) > width { out.push(row.clone()); row.clear() }
+        if row != "" { row.push(" ") }
+        row.push(word)
+    }
+    out.push(row)
+}
+
+/// Draws a box of `rows` by `width` cells next to the caret: under it, or above it if there is no room.
+priv fn beside_caret(mut v: tui.View<Msg>, key: str, a: App, column: u64, width: u64, rows: u64, room: u64, above: bool, body: (mut tui.View<Msg>) -> ()) {
+    let row = a.editor.caret_cell().1
+    let fits_under = row + 1 + rows <= room
+    let y = if rows <= row && (above || !fits_under) { row - rows } else { row + 1 }
+    let full = v.width().to_u64()
+    let x = std.num.min<u64>(column, full - std.num.min<u64>(width, full))
+    v.overlay(key, tui.Overlay {
+        background: v.theme().overlay,
+        width: tui.Sizing.fixed(width.to_u16()),
+        height: tui.Sizing.fixed(rows.to_u16()),
+        anchor: .Absolute,
+        offset_x: x.to_i16(),
+        offset_y: y.to_i16(),
+        backdrop: false,
+        trap_focus: false,
+    }) { v => body(mut v) }
+}
+
+/// Draws what there is to show over the text, which has `room` rows.
+priv fn draw_aid(mut v: tui.View<Msg>, mut a: App, room: u64) {
+    if room < 3 { return }
+    let full = v.width().to_u64()
+    if a.aid.info.len() > 0 { draw_info(mut v, a, full, room); return }
+    if a.aid.call is .Some(call) { draw_call(mut v, a, call, full, room) }
+    if a.aid.offers.shown.len() > 0 { draw_offers(mut v, mut a, full, room) }
+}
+
+priv fn draw_info(mut v: tui.View<Msg>, a: App, full: u64, room: u64) {
+    let width = std.num.min<u64>(full, 80)
+    let lines: Vec<str> = []
+    for line in a.aid.info { wrap_line(line, width - std.num.min<u64>(width, 2), mut lines) }
+    let rows = std.num.min<u64>(lines.len(), std.num.min<u64>(room - 1, 12))
+    beside_caret(mut v, "info", a, 0, width, rows, room, false) { mut v =>
+        for i in 0..rows { v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1) }) { v => v.text_untrusted(lines[i]) } }
+    }
+}
+
+/// The parts of a call's signature before, in and after the parameter being written.
+priv fn call_parts(call: auga.Help) -> (str, str, str) {
+    let at = std.text.find(call.label, "(") ?? 0
+    for i in 0..call.params.len() {
+        let from = std.text.find_from(call.label, call.params[i], at) ?? { break }
+        at = from + call.params[i].len()
+        if i == call.active { return (call.label[0..from].clone(), call.params[i].clone(), call.label[at..call.label.len()].clone()) }
+    }
+    (call.label.clone(), "", "")
+}
+
+priv fn draw_call(mut v: tui.View<Msg>, a: App, call: auga.Help, full: u64, room: u64) {
+    let (before, active, after) = call_parts(call)
+    let (x, y) = a.editor.caret_cell()
+    let all = cells(before) + cells(active) + cells(after) + 2
+    // Too long: what is being written matters most.
+    if all > full && active != "" { before = "…" }
+    let width = std.num.min<u64>(cells(before) + cells(active) + cells(after) + 2, full)
+    // In the first line there is no row above, and the words need the one below.
+    if y == 0 && a.aid.offers.shown.len() > 0 { return }
+    beside_caret(mut v, "call", a, x, width, 1, room, true) { mut v =>
+        v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }) { v =>
+            v.text_untrusted(before)
+            v.text_untrusted(active, tui.TextOptions { bold: true, underline: true })
+            v.text_untrusted(after)
+        }
+    }
+}
+
+/// What to say of a word next to it. A function's name is there already, so this starts after it.
+priv fn detail_of(item: auga.Item) -> str {
+    if !item.detail.starts_with("fn ") { return item.detail.clone() }
+    item.detail[(std.text.find(item.detail, "(") ?? 0)..item.detail.len()].clone()
+}
+
+priv fn draw_offers(mut v: tui.View<Msg>, mut a: App, full: u64, room: u64) {
+    let palette = stafr.palette_for<Msg>(v)
+    let (x, y) = a.editor.caret_cell()
+    // As many as fit on the better side of the caret.
+    let space = std.num.max<u64>(y, room - std.num.min<u64>(room, y + 1))
+    let count = a.aid.offers.shown.len()
+    let rows = std.num.min<u64>(count, std.num.min<u64>(WORD_ROWS, space))
+    if rows == 0 { return }
+    if a.aid.offers.chosen < a.aid.offers.top { a.aid.offers.top = a.aid.offers.chosen }
+    if a.aid.offers.chosen >= a.aid.offers.top + rows { a.aid.offers.top = a.aid.offers.chosen + 1 - rows }
+    let typed = a.editor.caret() - a.aid.offers.from
+    let offers: view Offers = a.aid.offers
+    let widest = 0u64
+    for i in offers.shown { widest = std.num.max<u64>(widest, offers.all[i].label.len()) }
+    let names = std.num.min<u64>(widest, 30)
+    let width = std.num.min<u64>(full, 70)
+    // The words line up with the one being typed.
+    let column = x - std.num.min<u64>(x, typed + 1)
+    // The call has the row above, so the list goes under the caret if it can.
+    beside_caret(mut v, "offers", a, column, width, rows, room, false) { mut v =>
+        for i in offers.top..offers.top + rows {
+            let item: view auga.Item = offers.all[offers.shown[i]]
+            let background = if i == offers.chosen { palette.selection } else { tui.Color.default() }
+            v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 2, clip: true }) { v =>
+                v.text_untrusted(item.label, tui.TextOptions { width: tui.Sizing.fixed(names.to_u16()) })
+                v.text_untrusted(detail_of(item), tui.TextOptions { width: .Fill, foreground: if i == offers.chosen { tui.Color.default() } else { palette.gutter } })
+            }
+        }
+    }
+}

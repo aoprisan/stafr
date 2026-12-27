@@ -36,6 +36,27 @@ priv fn apply_patches<H: Highlighter>(mut e: Editor<H>, patches: Vec<Patch>) {
     e.select(goal.0, goal.1)
 }
 
+/// Puts `text` in place of the bytes in `range`.
+@derive(std.Eq, std.Show)
+pub struct Replacement { pub range: Range, pub text: str }
+
+/// Makes several replacements as one undo step, such as those of a rename. They must be in order,
+/// apart from each other and start and end between characters. If not, nothing changes and it returns
+/// false. The caret stays on the same text.
+pub fn Editor.replace_ranges<H: Highlighter>(mut e: Editor<H>, changes: Vec<Replacement>) -> bool {
+    let patches: Vec<Patch> = []
+    let done = 0u64
+    for c in changes {
+        let r = c.range
+        if r.start < done || r.end < r.start || r.end > e.text.len() { return false }
+        if !e.text.is_char_boundary(r.start) || !e.text.is_char_boundary(r.end) { return false }
+        patches.push(Patch { at: r.start, deleted: r.end - r.start, text: c.text.clone() })
+        done = r.end
+    }
+    apply_patches(mut e, patches)
+    true
+}
+
 /// Where byte `at` is after the patches. `after` says which side of text inserted at `at` it goes.
 priv fn moved(patches: Vec<Patch>, at: u64, after: bool) -> u64 {
     let added = 0u64

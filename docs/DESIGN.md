@@ -199,7 +199,7 @@ The widget with Blood's colours at 120 by 40 in a release build, typical of thre
 
 - The words come from the text itself, so it works for any language and needs no compiler. Case matters, and words in strings and comments count.
 - The nearest word comes first, on either side of the caret. At most 50 different words are offered.
-- There is no list to choose from. Each press puts the next word in the text, and after the last one comes back what was typed. Only one try stays in the undo history.
+- This is for Alt-/, and for Ctrl-Space where `auga` has nothing. There is no list to choose from. Each press puts the next word in the text, and after the last one comes back what was typed. Only one try stays in the undo history.
 - Only the end of the word is inserted, so `tui` never widens the edit into the character before it.
 - At 10,000 lines the first press takes about 9 ms, and each one after it 0.4 ms or less.
 
@@ -250,3 +250,30 @@ Tried with SIGTERM, SIGHUP, SIGKILL, SIGSEGV and a terminal that went away.
 ## Files that don't open
 
 A pipe has no end to wait for, and a device may have none at all, so only regular files open. The limit of 100 MB is about memory: each key copies the text. With 50 MB and 2 million lines the program took 264 MB, a key about 0.1 s, and jumping to the end 0.45 s.
+
+## Help with Blood code
+
+- `auga` is also a language server, but `stafr` calls it as a library. The protocol would need a second program, an LSP client with UTF-16 positions, and a copy of the text on both sides. In the program it is one function call, with bytes as positions.
+- The alternative was `blood lsp`. In 0.0.23 it has no completion, uses or renaming, and on this project its first answer took about 3 s and 714 MB. A check after each save still comes from the compiler, which knows better than `auga` what is wrong.
+- A thread answers the questions, like the one for checks, so a big project never holds up a key. Only the newest question is answered, and an answer counts only if the text and the caret are still where they were. Letters typed after the dot ask again.
+- Nothing is read before the first question. After that, each question brings the text on the screen, and the project is read again after a save, a load or a change of file.
+- That thread can't read the environment, because Blood's binding for it isn't marked `shareable`. It gets a copy.
+- `auga` reports files that it can't read on stderr, which would land on the screen, so it runs with `std.sys.Stdio.Null`.
+- The list opens by itself only after a dot. Opening it for each word would get in the way of Enter and Tab.
+- The list goes under the caret and the signature above it, so both fit. In the first line there is no row above, and the list wins.
+- Ctrl-Space falls back to words from the file, so the key is never useless in comments and strings.
+- Terminals differ in which function keys they pass on, so each but F1 has a second key with Alt. For declarations and uses, those are the ones of Emacs.
+- Going to another file with unsaved changes asks first, as anywhere else, because only one file is open.
+- Renaming is one undo step. The caret stays on its text.
+- `blood lsp` also folds code. The widget can't hide lines, so `stafr` doesn't.
+
+Release build on this project, 45 files and 6,539 lines, typical of three runs:
+
+| Question | Time |
+|---|--:|
+| The first, which reads the project | 16 ms |
+| What can follow, after a change | 1.4 ms |
+| Meaning, declaration or uses | 6 ms |
+| All declarations | 1.3 ms |
+
+Memory goes from 5 MB to 17 MB with the first question.

@@ -1,0 +1,281 @@
+/// Headless tests of the help for writing Blood: keys in, answers from the real worker code, screen out.
+namespace editor
+
+const SHOP: str = "namespace shop\n\n/// One line of an order.\npub struct Line { pub qty: u64, pub țara: str }\n\n/// Totals a line.\npub fn Line.total(l: Line, tax: u64) -> u64 { l.qty * tax }\n"
+
+const USE: str = "namespace shop\n\nfn use_it(line: Line) -> u64 {\n    let sum = line.qty\n    sum + 1\n}\n"
+
+const F1: str = "\u{1b}OP"
+const F2: str = "\u{1b}OQ"
+const F4: str = "\u{1b}OS"
+const F12: str = "\u{1b}[24~"
+const SHIFT_F12: str = "\u{1b}[24;2~"
+const ALT_COMMA: str = "\u{1b},"
+const CTRL_SPACE: str = "\u{0}"
+
+/// Opens `/shop/use.blood` in a project of two files.
+fn open_shop() -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("/shop")?
+    put("/shop/package.blood", "Package { name: \"shop\" }\n")?
+    put("/shop/line.blood", SHOP)?
+    put("/shop/use.blood", USE)?
+    open_rig("/shop/use.blood")?
+}
+
+/// Answers the question that waits, as the worker would.
+fn Rig.think(mut r: Rig, mut known: Knowledge) needs { std.sys.Fs, std.sys.Env } {
+    if r.app.ask.take() is .Some(ask) {
+        let _ = r.app.on_message(.Answered { id: ask.id, answer: known.answer(ask) })
+        r.draw()
+    }
+}
+
+/// Types ASCII text key by key, with each answer there before the next key.
+fn Rig.write(mut r: Rig, mut known: Knowledge, text: str) needs { std.sys.Fs, std.sys.Env } {
+    for i in 0..text.len() { r.send(text[i..i + 1]); r.think(mut known) }
+}
+
+test "a dot offers what can follow, and Enter takes it" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.write(mut known, "line.")
+        assert r.term.contains("qty") && r.term.contains("țara") && r.term.contains("total")
+        assert r.app.aid.offers.shown.len() == 3
+        // Fields first, and typing narrows the list down.
+        r.write(mut known, "t")
+        assert r.app.aid.offers.shown.len() == 1 && r.term.contains("tax: u64")
+        r.send("\r")
+        assert r.app.editor.text().contains("line.totalsum") && r.app.aid.offers.shown.len() == 0
+        r.send("\u{1a}")
+        assert r.app.editor.text().contains("line.tsum")
+    }
+}
+
+test "arrows choose a word, Esc closes the list, and moving away does too" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.write(mut known, "line.")
+        let row = r.app.editor.position().0
+        r.send(DOWN)
+        assert r.app.aid.offers.chosen == 1 && r.app.editor.position().0 == row
+        r.send(ESC)
+        assert r.app.aid.offers.shown.len() == 0 && !r.quit
+        r.send(CTRL_SPACE)
+        r.think(mut known)
+        assert r.app.aid.offers.shown.len() == 3
+        r.send("\u{1b}[D")
+        assert r.app.aid.offers.shown.len() == 0
+    }
+}
+
+test "an answer that comes too late changes nothing" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.send("line.")
+        let .Some(late) = r.app.ask.take() else { assert false; return }
+        r.send(" ")
+        let _ = r.app.on_message(.Answered { id: late.id, answer: known.answer(late) })
+        assert r.app.aid.offers.shown.len() == 0
+        // Nor does one that comes while something else is asked.
+        r.send(F4)
+        let .Some(second) = r.app.ask.take() else { assert false; return }
+        r.send("\u{6}")
+        let _ = r.app.on_message(.Answered { id: second.id, answer: known.answer(second) })
+        assert r.app.prompt is .Find { .. }
+    }
+}
+
+test "letters typed while a list is on its way still get it" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.send("line.")
+        r.send("q")
+        r.think(mut known)
+        assert r.app.aid.offers.shown.len() == 1 && r.term.contains("qty")
+    }
+}
+
+test "shows the call around the caret" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.write(mut known, "line.total(")
+        assert r.term.contains("tax: u64")
+        r.write(mut known, "1)")
+        assert r.app.aid.call is .None
+    }
+}
+
+test "F1 says what a name means" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(3, 17)
+        r.send(F1)
+        assert shows(r, "Looking")
+        r.think(mut known)
+        assert r.term.contains("struct Line") && r.term.contains("One line of an order.") && !shows(r, "Looking")
+        r.send(ESC)
+        assert !r.term.contains("One line of an order.")
+        r.app.editor.goto_line(1, 1)
+        r.send(F1)
+        r.think(mut known)
+        assert shows(r, "Can't tell what is meant here")
+    }
+}
+
+test "F12 goes to a declaration in another file, and Alt-, comes back" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(4, 21)
+        r.send(F12)
+        r.think(mut known)
+        assert r.app.file.path == "/shop/line.blood" && r.app.editor.position() == (4, 23)
+        r.send(ALT_COMMA)
+        assert r.app.file.path == "/shop/use.blood" && r.app.editor.position() == (4, 21)
+        r.send(ALT_COMMA)
+        assert shows(r, "Nowhere to go back to")
+    }
+}
+
+test "leaving unsaved changes for a declaration asks first" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(2, 1)
+        r.send("// new")
+        r.app.editor.goto_line(4, 21)
+        r.send(F12)
+        r.think(mut known)
+        assert r.app.file.path == "/shop/use.blood" && !(r.app.question is .None)
+        r.send("n")
+        assert r.app.file.path == "/shop/line.blood"
+    }
+}
+
+test "lists where a name is used, also in text that isn't saved" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.send("line.qty + ")
+        r.send("\u{1b}[D\u{1b}[D\u{1b}[D\u{1b}[D")
+        r.send(SHIFT_F12)
+        r.think(mut known)
+        assert r.app.prompt is .Places && r.app.picker.places.len() == 4
+        assert r.term.contains("line.blood:4") && r.term.contains("use.blood:5")
+        r.send("use:4")
+        r.send("\r")
+        assert r.app.prompt is .None && r.app.editor.position() == (4, 20)
+    }
+}
+
+test "lists declarations, those of this file first" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.send(F4)
+        r.think(mut known)
+        assert r.app.picker.files.len() == 3 && r.app.picker.files[0].starts_with("fn use_it(") && r.app.picker.files[1].starts_with("pub struct Line")
+        r.send("total")
+        r.send("\r")
+        assert r.app.file.path == "/shop/line.blood" && r.app.editor.position() == (7, 13)
+    }
+}
+
+test "renames a local in one undo step, and refuses what it can't" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 6)
+        r.send(F2)
+        r.think(mut known)
+        assert r.app.prompt is .Rename && r.app.entry.text() == "sum"
+        r.send("\u{8}\u{8}\u{8}total")
+        r.send("\r")
+        r.think(mut known)
+        assert shows(r, "Renamed 2 places")
+        assert r.app.editor.text().contains("let total = line.qty\n    total + 1")
+        r.send("\u{1a}")
+        assert r.app.editor.text() == USE
+        // Not a name.
+        r.app.editor.goto_line(5, 6)
+        r.send(F2)
+        r.think(mut known)
+        r.send("\u{8}\u{8}\u{8}fn")
+        r.send("\r")
+        r.think(mut known)
+        assert r.app.editor.text() == USE && shows(r, "`fn` is a keyword")
+    }
+}
+
+test "knows the text on the screen, and reads the project again after a save" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.write(mut known, "line.")
+        r.send(ESC)
+        put("/shop/line.blood", "namespace shop\n\npub struct Line { pub fresh: u64 }\n")?
+        r.send(CTRL_S)
+        r.send(CTRL_SPACE)
+        r.think(mut known)
+        assert r.app.aid.offers.shown.len() == 1 && r.term.contains("fresh")
+    }
+}
+
+test "Ctrl-Space still finishes words that nothing is known of" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        put("/a.md", "stafidă\nst")?
+        let r = open_rig("/a.md")?
+        r.app.editor.goto_line(2, 3)
+        r.send(CTRL_SPACE)
+        assert r.app.editor.text() == "stafidă\nstafidă" && r.app.ask is .None
+        r.send(F12)
+        assert shows(r, "only works in .blood files")
+        put("/b.blood", "// stafidă\n// st")?
+        let code = open_rig("/b.blood")?
+        code.app.editor.goto_line(2, 6)
+        code.send(CTRL_SPACE)
+        let known = Knowledge.new()
+        code.think(mut known)
+        assert code.app.editor.text() == "// stafidă\n// stafidă"
+    }
+}
+
+test "draws nothing over the edge of a small terminal" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        let known = Knowledge.new()
+        r.app.editor.goto_line(5, 5)
+        r.write(mut known, "line.")
+        for rows in 1..9 { for cols in [1u64, 4, 12, 30] { r.term.resize(cols.to_u16(), rows.to_u16()); r.draw() } }
+        r.term.resize(70, 8)
+        r.draw()
+        assert r.term.contains("qty")
+    }
+}
+
+test "wraps between words" {
+    let rows: Vec<str> = []
+    wrap_line("una două trei", 8, mut rows)
+    assert rows == ["una două", "trei"]
+    wrap_line("", 8, mut rows)
+    assert rows.len() == 3 && rows[2] == ""
+}
+
+test "a box joins the lines of a paragraph, but not those of a list or code" {
+    let doc = "Una\nșir.\n\n- a\n- b\n```blood\nlet a = 1\nlet b = 2\n```\nGata\nacum"
+    assert info_lines("fn f()", doc) == ["fn f()", "Una șir.", "", "- a", "- b", "```blood", "let a = 1", "let b = 2", "```", "Gata acum"]
+    assert info_lines("a: u64", "") == ["a: u64"]
+}

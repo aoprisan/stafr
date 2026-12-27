@@ -28,6 +28,10 @@ pub enum Prompt {
     Open
     /// A part of the name of a file in the project.
     Files
+    /// A part of a line in a list of places, such as those where a name is used.
+    Places
+    /// A new name for the one at the caret.
+    Rename
 }
 
 pub struct App {
@@ -52,6 +56,9 @@ pub struct App {
     pub note: str
     /// The check that is wanted next. The program hands it to the checker.
     pub request: Option<Request> = .None
+    /// Help while writing Blood, and the question it has now. The program hands that to the worker.
+    pub aid: Aid = Aid {}
+    pub ask: Option<Ask> = .None
     /// The newest check. Results of older ones are ignored.
     priv last_check: u64 = 0
     /// The folder that the newest check ran in.
@@ -107,6 +114,7 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
         .Paste { span } => {
             if a.question is .None {
                 a.note = ""
+                forget_aid(mut a)
                 let from = span.off.to_u64()
                 a.paste(rx[from..from + span.len.to_u64()])
             }
@@ -119,6 +127,13 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
 priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     if !(a.question is .None) { return a.answer(key) }
     a.note = ""
+    let (rev, caret) = (a.editor.revision(), a.editor.caret())
+    let action = if a.prompt is .None && on_aid_key(mut a, key) { tui.Action.Redraw } else { a.on_other_key(key) }
+    follow_key(mut a, key, rev, caret)
+    action
+}
+
+priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     let ctrl = key.mods == terminal.MOD_CTRL
     if ctrl && key.code == 'v' {
         a.paste(a.copied.clone())
@@ -174,11 +189,7 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     }
     // Some systems keep Ctrl-Space for themselves.
     if (ctrl && key.code == ' ') || (key.mods == terminal.MOD_ALT && key.code == '/') {
-        a.note = if a.editor.complete() is .Some((number, count)) {
-            if number == 0 { "As typed" } else { "Word $number of $count" }
-        } else {
-            "No word to finish"
-        }
+        finish_word(mut a)
         return .Redraw
     }
     if ctrl && key.code == ']' {
@@ -222,12 +233,12 @@ pub fn App.close_prompt(mut a: App) {
 
 /// Looks for what is in the prompt, if it is a search or a file name.
 priv fn App.find(mut a: App) {
-    if a.prompt is .Files { let query = a.entry.text().clone(); a.picker.filter(query) }
+    if a.prompt is .Files || a.prompt is .Places { let query = a.entry.text().clone(); a.picker.filter(query) }
     if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
 }
 
 priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
-    if a.prompt is .Files && on_picker_key(mut a, key) { return }
+    if (a.prompt is .Files || a.prompt is .Places) && on_picker_key(mut a, key) { return }
     if key.code == terminal.KEY_ESCAPE {
         a.close_prompt()
         keep_picking(mut a)
@@ -243,6 +254,12 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
             if is_folder(path) { let _ = open_project(mut a, path) } else { go_to(mut a, Place { path: move path }) }
         }
         keep_picking(mut a)
+        return
+    }
+    if a.prompt is .Rename && enter {
+        let name = a.entry.text().clone()
+        a.close_prompt()
+        ask_by_key(mut a, .Rename { name })
         return
     }
     let ctrl = key.mods == terminal.MOD_CTRL
@@ -381,6 +398,7 @@ priv fn App.reload(mut a: App) needs { std.sys.Fs } {
 priv fn want_check(mut a: App) needs { std.sys.Fs } {
     // Also when there is nothing to check, so a result for another file comes too late.
     a.last_check += 1
+    a.aid.stale = true
     a.check_state = ""
     a.elsewhere = .None
     if !a.file.path.ends_with(".blood") { return }
@@ -389,8 +407,8 @@ priv fn want_check(mut a: App) needs { std.sys.Fs } {
     a.check_state = if a.request is .Some(_) { "Checking" } else { "Not checked: no Blood project" }
 }
 
-/// Takes a message from the checker.
-pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
+/// Takes a message from another thread.
+pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.Fs } {
     match move msg {
         .CheckDone { id, outcome } => {
             if id != a.last_check { return .None }
@@ -405,6 +423,7 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action {
             }
             .Redraw
         },
+        .Answered { id, answer } => { on_answer(mut a, id, move answer); .Redraw },
         .NotKept { why } => { a.note = "No copy of unsaved text: $why"; .Redraw },
     }
 }
@@ -436,10 +455,14 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
         draw_status(mut v, a)
     }
+    if a.question is .None && a.prompt is .None {
+        let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
+        draw_aid(mut v, mut a, height - std.num.min<u64>(height, messages + 1))
+    }
     // An overlay takes the focus from the text and gives it back.
     if a.question is .None && !(a.prompt is .None) && height > 0 {
         // A list of files covers part of the text, or all of it while there is none.
-        let files = if !(a.prompt is .Files) { 0 } else if a.file.is_none() { height - 1 } else { std.num.min<u64>(FILE_ROWS, height - 1) }
+        let files = if !(a.prompt is .Files || a.prompt is .Places) { 0 } else if a.file.is_none() { height - 1 } else { std.num.min<u64>(FILE_ROWS, height - 1) }
         let tall = if a.prompt is .Find { replace: true, .. } && height > 1 { 2u16 } else { files.to_u16() + 1 }
         v.overlay("status", tui.Overlay {
             background: v.theme().raised,
@@ -490,7 +513,9 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let finding = a.prompt is .Find { .. }
     let hint = if a.prompt is .Open {
         "Tab: finish the name, Enter: open, Esc: close"
-    } else if a.prompt is .Files {
+    } else if a.prompt is .Rename {
+        "Enter: rename, Esc: close"
+    } else if a.prompt is .Files || a.prompt is .Places {
         a.picker.hint(a.file.is_none())
     } else if !finding {
         "Enter: go, Esc: close"
@@ -505,7 +530,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
     let replacing = a.prompt is .Find { replace: true, .. }
     v.row(row) { v =>
-        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else if a.prompt is .Places { "Place:" } else if a.prompt is .Rename { "Rename:" } else { "Go to line:" }, tui.TextOptions { bold: true })
         tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
         v.text(if a.note != "" { a.note } else { hint })
     }

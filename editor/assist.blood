@@ -1,0 +1,191 @@
+/// Answers questions about the code, such as what may follow a dot, away from the thread that draws
+/// and reads keys. `auga` knows the answers. It reads the project once and is told of each change.
+namespace editor
+
+/// A question about the text in the editor at byte `at`. The answer carries its `id`.
+pub struct Ask {
+    pub id: u64
+    /// The full path of the file, and its text, which may not be saved.
+    pub path: str
+    pub text: str
+    pub at: u64
+    pub what: Asked
+    /// Whether files on disk may have changed since the last question.
+    pub reread: bool = false
+}
+
+pub enum Asked {
+    /// The call around the caret, and with `words`, what can be written there.
+    Typing { words: bool }
+    /// What the name there means.
+    Meaning
+    /// Where the name there is declared.
+    Declaration
+    /// Everywhere the name there is used.
+    Uses
+    /// Everything the project declares.
+    Symbols
+    /// Whether the name there can be renamed.
+    CanRename
+    Rename { name: str }
+}
+
+pub enum Answer {
+    Typing { words: Option<Vec<auga.Item>>, call: Option<auga.Help> }
+    Meaning { text: str, doc: str }
+    Declaration { place: Place }
+    /// Places in the project, with a line of text about each.
+    Places { lines: Vec<str>, places: Vec<Place> }
+    /// The bytes of a name that can be renamed.
+    CanRename { range: stafr.Range }
+    Rename { changes: Vec<stafr.Replacement> }
+    /// No answer, and why.
+    Nothing { why: str }
+}
+
+/// A project as `auga` knows it.
+pub struct Knowledge {
+    priv project: auga.Project
+    /// The folder that was read, or `None` before the first question.
+    priv root: Option<str> = .None
+    /// The file whose unsaved text the project has.
+    priv path: str = ""
+    priv text: str = ""
+}
+
+pub fn Knowledge.new() -> Knowledge { Knowledge { project: auga.Project { index: auga.Index.new([]), files: Map.new() } } }
+
+/// Makes the project match the question: the right folder, with the text on the screen in it.
+priv fn catch_up(mut k: Knowledge, ask: Ask) needs { std.sys.Fs, std.sys.Env } {
+    let moved = ask.path != k.path
+    if ask.reread || moved || k.root is .None {
+        // Without a project, there is still what the file itself and `std` declare.
+        let root = folder_with(ask.path, ["workspace.blood", "package.blood"]) ?? ""
+        // It reports files that it can't read, which would land in the middle of the screen.
+        k.project = provide { std.sys.Stdio.Null } { auga.load(root) }
+        k.root = .Some(move root)
+        k.path = ask.path.clone()
+    } else if ask.text == k.text {
+        return
+    }
+    k.project.show(ask.path, ask.text)
+    k.text = ask.text.clone()
+}
+
+/// Answers one question.
+pub fn Knowledge.answer(mut k: Knowledge, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Env } {
+    catch_up(mut k, ask)
+    let p: view auga.Project = k.project
+    match ask.what {
+        .Typing { words } => {
+            let list: Option<Vec<auga.Item>> = if words { .Some(auga.complete(p.index, ask.text, ask.at)) } else { .None }
+            .Typing { words: move list, call: auga.help(p.index, ask.text, ask.at) }
+        },
+        .Meaning => {
+            if auga.about(p.index, p.files, ask.path, ask.at) is .Some(a) { return .Meaning { text: a.text.clone(), doc: a.doc.clone() } }
+            // Inside a call, its function is the next best thing.
+            if auga.help(p.index, ask.text, ask.at) is .Some(h) { return .Meaning { text: h.label.clone(), doc: h.doc.clone() } }
+            .Nothing { why: UNKNOWN.clone() }
+        },
+        .Declaration => {
+            let .Some(a) = auga.about(p.index, p.files, ask.path, ask.at) else { return .Nothing { why: UNKNOWN.clone() } }
+            let .Some(found) = a.place else { return .Nothing { why: "Not declared in this project" } }
+            let spots = spots_of(p.files, [found.clone()])
+            if spots.len() == 0 { .Nothing { why: UNKNOWN.clone() } } else { .Declaration { place: spots[0].0.clone() } }
+        },
+        .Uses => {
+            let spots = spots_of(p.files, auga.references(p.index, p.files, ask.path, ask.at))
+            if spots.len() == 0 { return .Nothing { why: UNKNOWN.clone() } }
+            let root = k.root ?? ""
+            .Places { lines: ["${below(root, s.0.path)}:${s.0.line}  ${s.1}" for s in spots], places: [s.0.clone() for s in spots] }
+        },
+        .Symbols => {
+            let spots = spots_of(p.files, symbols_of(p, ask.path))
+            if spots.len() == 0 { return .Nothing { why: "No declarations here" } }
+            let root = k.root ?? ""
+            .Places { lines: ["${s.1}  ${below(root, s.0.path)}:${s.0.line}" for s in spots], places: [s.0.clone() for s in spots] }
+        },
+        .CanRename => {
+            let found = auga.can_rename(p.index, ask.text, ask.at) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
+            if found is .Some((start, end)) { .CanRename { range: stafr.Range { start, end } } } else { .Nothing { why: "No name here" } }
+        },
+        .Rename { name } => {
+            let edits = auga.rename(p.index, ask.text, ask.at, name) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
+            let changes: Vec<stafr.Replacement> = []
+            for e in edits { changes.push(stafr.Replacement { range: stafr.Range { start: e.from, end: e.to }, text: e.text.clone() }) }
+            .Rename { changes }
+        },
+    }
+}
+
+const UNKNOWN: str = "Can't tell what is meant here"
+
+/// Where bytes are as lines and columns, each with the text of its line. Those of one file should stand
+/// together and in order, so that it is read only once.
+priv fn spots_of(files: Map<str, str>, found: Vec<auga.Found>) -> Vec<(Place, str)> {
+    let out: Vec<(Place, str)> = []
+    let path = ""
+    let text = ""
+    let at = 0u64
+    let start = 0u64
+    let line = 1u64
+    for f in found {
+        if f.path != path || f.from < at {
+            if f.path != path { text = files.get_cloned(f.path) ?? "" }
+            path = f.path.clone()
+            at = 0
+            start = 0
+            line = 1
+        }
+        if f.from > text.len() { continue }
+        while at < f.from {
+            if text.byte(at) == '\n' { line += 1; start = at + 1 }
+            at += 1
+        }
+        let end = std.text.find_from(text, "\n", at) ?? text.len()
+        out.push((Place { path: path.clone(), line, column: std.text.char_count(text[start..at]) + 1 }, std.text.trim(text[start..end])))
+    }
+    out
+}
+
+/// `path` as seen from the folder `root`.
+priv fn below(root: str, path: str) -> str {
+    if root != "" && path.starts_with("$root/") { path[root.len() + 1..path.len()].clone() } else { path.clone() }
+}
+
+/// Where the project declares things: in the file at `first`, and then in the others.
+priv fn symbols_of(p: auga.Project, first: str) -> Vec<auga.Found> {
+    let found: Vec<auga.Found> = []
+    for s in p.index.list {
+        // `std` and packages have no source here.
+        if s.kind == .Impl || !p.files.contains(s.origin) { continue }
+        found.push(auga.Found { path: s.origin.clone(), from: s.at, to: s.at, declares: true })
+    }
+    found.sort_by(|a: auga.Found, b: auga.Found| -> std.Ordering {
+        if a.path == b.path { return a.from.cmp(b.from) }
+        if a.path == first { return .Less }
+        if b.path == first { return .Greater }
+        a.path.cmp(b.path)
+    })
+    found
+}
+
+/// Serves questions until the channel closes. Only the newest one gets an answer. `report` runs on
+/// this thread, which can't read the environment, so `env` is a copy of it.
+pub fn serve_asks(asks: std.sync.Channel<Ask>, env: std.sys.EnvMap, report: |move Msg| -> ()) needs { std.sys.Fs } {
+    let known = Knowledge.new()
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        loop {
+            let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            while asks.len() > 0 {
+                if asks.try_recv() is .Ok(newer) {
+                    // The one it replaces may have been the one to read the files again.
+                    let reread = ask.reread || newer.reread
+                    ask = newer
+                    ask.reread = reread
+                }
+            }
+            report(.Answered { id: ask.id, answer: known.answer(ask) })
+        }
+    }
+}

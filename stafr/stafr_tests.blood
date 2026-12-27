@@ -956,3 +956,34 @@ test "any text can become any other" {
         good && e.text() == old
     }
 }
+
+test "replaces ranges in one undo step, and refuses bad ones" {
+    let e = Editor.new("ț = 1\nș = ț\n", Sample {})
+    let last = e.text().find("ț\n") ?? 0
+    e.goto_line(2, 1)
+    assert e.replace_ranges([Replacement { range: Range { start: 0, end: 2 }, text: "long" }, Replacement { range: Range { start: last, end: last + 2 }, text: "long" }])
+    assert e.text() == "long = 1\nș = long\n" && e.position() == (2, 1)
+    let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL })
+    assert e.text() == "ț = 1\nș = ț\n"
+    // Inside a letter, past the end, and over each other.
+    assert !e.replace_ranges([Replacement { range: Range { start: 0, end: 1 }, text: "x" }])
+    assert !e.replace_ranges([Replacement { range: Range { start: 0, end: 100 }, text: "x" }])
+    assert !e.replace_ranges([Replacement { range: Range { start: 0, end: 4 }, text: "x" }, Replacement { range: Range { start: 2, end: 5 }, text: "x" }])
+    assert e.text() == "ț = 1\nș = ț\n"
+}
+
+test "tells which cell the caret is in" {
+    let r = rig(numbered(20))
+    for place in [(1u64, 1u64), (2, 4), (20, 5), (13, 2), (1, 7)] {
+        r.e.goto_line(place.0, place.1)
+        r.draw()
+        assert r.e.caret_cell() == r.cursor()
+    }
+    r.e.set_text("🛒ț și un rând mult mai lung decât ecranul de aici")
+    r.e.goto_line(1, 45)
+    r.draw()
+    assert r.e.caret_cell() == r.cursor()
+    r.e.goto_line(1, 2)
+    r.draw()
+    assert r.e.caret_cell() == r.cursor()
+}

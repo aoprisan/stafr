@@ -9,6 +9,14 @@ Lock {
       path: "pkg/ansi"
     }
     LockedDep {
+      name: "auga"
+      url: "https://github.com/aoprisan/auga.git"
+      version: "0.1.0"
+      commit: "77e064940dcdafcc26cf179842f61b8bd3a99782"
+      hash: "blake3:1e46b6cc9d4d2ce987e25205b7b71a86d4ac1ede7ac5979fc97b8aa3ddcccc8a"
+      caps: [.Env, .Fs, .Stdio]
+    }
+    LockedDep {
       name: "fuzzy"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
