@@ -11,6 +11,10 @@ pub enum Question {
     Overwrite { then: After }
     /// Close the tab with unsaved changes?
     Close
+    /// Delete the chosen file or folder?
+    Delete { folder: bool }
+    /// Replace what was found in all files?
+    ReplaceAll
     /// Bring back unsaved text that an earlier run left?
     Restore
 }
@@ -38,6 +42,10 @@ pub enum Prompt {
     Search
     /// A new name for the one at the caret.
     Rename
+    /// The path of a file or folder to create, from the top of the tree.
+    Create
+    /// Another path for the one chosen in the tree.
+    Move
 }
 
 /// The program. What it says of a file is about the one in use. For the others, see panes.blood.
@@ -52,6 +60,10 @@ pub struct App {
     priv closed: Vec<Place> = []
     /// Paths of closed files whose copies aren't needed any more.
     priv gone: Vec<str> = []
+    /// Paths and texts of those that changed while another was in use, to be kept.
+    priv changed: Vec<(str, str)> = []
+    /// The full path of the file or folder that a prompt or question is about.
+    priv target: str = ""
     /// Whether quitting may lose the changes.
     priv dropped: bool = false
     /// Where the panes were last drawn, and the text in use among them.
@@ -96,10 +108,25 @@ pub struct App {
     priv checking: str = ""
     /// The folder that this file was checked in.
     priv check_root: str = ""
+    /// What the newest finished check found.
+    priv report: Report = Report {}
+    pub testing: Testing = Testing {}
+    pub test_order: Option<TestOrder> = .None
+    /// The comparison with the last commit that is wanted next, and what was in use at the last one.
+    pub compare: Option<Compare> = .None
+    priv compared_at: (str, u64, u64)
+    /// Counts the times that files on disk may have changed.
+    priv disk: u64 = 1
     /// The first error in another file, with its full path.
     priv elsewhere: Option<Place> = .None
     /// The folder for copies of unsaved text, or "" to keep none. See keep.blood.
     pub keep_in: str = ""
+    /// The folder that the program was started with, whose tabs come back the next time, or "".
+    pub session: str = ""
+    /// What was open when that was last kept.
+    priv session_was: str = ""
+    /// The file was opened with the others of the last time, and hasn't been looked at since.
+    priv unseen: bool = false
     /// Unsaved text of this file from an earlier run.
     priv found: Option<Found> = .None
     /// The path and the revision of the text in the last copy, or `None` when there is none.
@@ -111,7 +138,7 @@ pub struct App {
 pub fn App.new(move file: File, move text: str) -> App {
     let note = if file.is_new() { "New file" } else { "" }
     let language = file.language()
-    App { file: move file, panes: one_pane(), editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note }
+    App { file: move file, panes: one_pane(), editor: stafr.Editor.new(text.clone(), colours_for(language)), saved: move text, question: .None, note, compared_at: ("", 0, 0) }
 }
 
 pub fn App.modified(a: App) -> bool { a.editor.text() != a.saved }
@@ -127,7 +154,16 @@ pub fn App.to_keep(mut a: App) -> Vec<Keep> {
     let out: Vec<Keep> = []
     for path in a.gone { out.push(.Gone { path: path.clone() }) }
     a.gone.clear()
+    for (path, text) in a.changed { out.push(.Text { path: path.clone(), text: text.clone() }) }
+    a.changed.clear()
     if a.keep_in == "" { return out }
+    if a.session != "" {
+        let open = a.session_text(false)
+        if open != a.session_was {
+            a.session_was = move open
+            if a.session_order() is .Some(order) { out.push(order.clone()) }
+        }
+    }
     let now: Option<(str, u64)> = if a.modified() { .Some((a.file.path.clone(), a.editor.revision())) } else { .None }
     if now == a.kept { return out }
     a.kept = now
@@ -156,6 +192,8 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
             action
         },
         .Mouse { kind, button, col, row, mods, .. } => on_mouse(mut a, kind, button, col.to_u64(), row.to_u64(), mods),
+        // Another program may have changed files, or made a commit.
+        .Focus { gained } => { if gained { a.disk += 1 }; .Redraw },
         .Paste { span } => {
             if a.question is .None {
                 a.note = ""
@@ -195,6 +233,10 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
     }
     if ctrl && key.code == 's' { return a.save(false, .Stay) }
     if ctrl && key.code == 'q' { return quit(mut a) }
+    if key.code == terminal.KEY_F1 + 4 && (key.mods & ~terminal.MOD_SHIFT) == 0 {
+        if key.mods == 0 { run_tests(mut a) } else { stop_tests(mut a) }
+        return .Redraw
+    }
     if key.mods == terminal.MOD_ALT && key.code == 'l' { a.reload(); return .Redraw }
     if on_line_key(mut a, key) { return .Redraw }
     let next = terminal.KEY_F1 + 7
@@ -207,6 +249,8 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         if !a.editor.previous_problem() && !go_elsewhere(mut a) { a.note = "No errors to go to" }
         return .Redraw
     }
+    // Many terminals send Ctrl-Shift-M as Enter.
+    if (only_alt && key.code == 'e') || (key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) && key.code == 'm') { list_errors(mut a); return .Redraw }
     if key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) && key.code == 'f' {
         let text = a.editor.selected_text()
         open_search(mut a, if std.text.contains(text, "\n") { "" } else { text })
@@ -298,6 +342,9 @@ pub fn App.ask_path(mut a: App) {
     a.entry = tui.TextInputState.single_line()
 }
 
+/// Whether the prompt has a second row, for the text to put in place of what is found.
+priv fn App.replacing(a: App) -> bool { a.prompt is .Find { replace: true, .. } || (a.prompt is .Search && a.search.replaces) }
+
 /// Whether the prompt has a list above it.
 priv fn App.has_list(a: App) -> bool { a.prompt is .Files || a.prompt is .Places || a.prompt is .Search }
 
@@ -316,6 +363,7 @@ pub fn App.find(mut a: App) {
 }
 
 priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
+    if a.prompt is .Search && on_replace_key(mut a, key) { return }
     if a.has_list() && on_picker_key(mut a, key) { return }
     if key.code == terminal.KEY_ESCAPE {
         a.close_prompt()
@@ -332,6 +380,7 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
         }
         return
     }
+    if (a.prompt is .Create || a.prompt is .Move) && enter { finish_file_prompt(mut a); return }
     if a.prompt is .Rename && enter {
         let name = a.entry.text().clone()
         a.close_prompt()
@@ -436,6 +485,14 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
             drop_tab(mut a)
             .Redraw
         },
+        .Delete { folder } => {
+            if yes { delete_target(mut a, folder) }
+            .Redraw
+        },
+        .ReplaceAll => {
+            if yes { replace_everywhere(mut a) }
+            .Redraw
+        },
         .None => .Redraw,
     }
 }
@@ -446,6 +503,7 @@ priv fn App.save(mut a: App, overwrite: bool, then: After) -> tui.Action needs {
             a.saved = a.editor.text().to_owned()
             forget_found(mut a)
             a.note = "Saved"
+            a.disk += 1
             // It may be new. The tree keeps the keys if it has them.
             follow_file(mut a)
             mirror(mut a)
@@ -502,6 +560,7 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
         .CheckDone { id, outcome } => {
             if id != a.last_check { return .None }
             let root = std.mem.take(mut a.checking)
+            a.report = report_of(root, outcome)
             // It is about every open file of the project.
             swap_out(mut a)
             for p in 0..a.panes.len() {
@@ -512,6 +571,8 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
         },
         .Answered { id, answer } => { on_answer(mut a, id, move answer); mirror(mut a); .Redraw },
         .Found { id, found } => { on_found(mut a, id, move found); .Redraw },
+        .Compared(c) => { on_compared(mut a, move c); .Redraw },
+        .TestsDone { id, tested } => { on_tested(mut a, id, move tested); .Redraw },
         .NotKept { why } => { a.note = "No copy of unsaved text: $why"; .Redraw },
     }
 }
@@ -580,21 +641,27 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         draw_aid(mut v, mut a, above)
     }
     // An overlay takes the focus from the text and gives it back.
-    if a.question is .None && !(a.prompt is .None) && height > 0 {
+    let asks_all = a.question is .ReplaceAll
+    if (a.question is .None || asks_all) && !(a.prompt is .None) && height > 1 {
         // A list of files covers part of the text, or all of it while there is none.
-        let files = if !a.has_list() { 0 } else if a.file.is_none() { height - 1 } else { std.num.min<u64>(FILE_ROWS, height - 1) }
-        let tall = if a.prompt is .Find { replace: true, .. } && height > 1 { 2u16 } else { files.to_u16() + 1 }
+        let lines = if a.replacing() && !asks_all { 2 } else { 1 }
+        let files = if !a.has_list() { 0 } else if a.file.is_none() { height - lines } else { std.num.min<u64>(FILE_ROWS, height - lines) }
+        if asks_all && files == 0 { return }
+        // The question is in the row of the status bar.
+        let tall = (if asks_all { files } else { files + lines }).to_u16()
+        let y = height - files - lines
+        a.picker.with = if a.prompt is .Search && a.replacing() { .Some(a.with.text().clone()) } else { .None }
         v.overlay("status", tui.Overlay {
             background: v.theme().raised,
             width: tui.Sizing.fixed(v.width()),
             height: tui.Sizing.fixed(tall),
             anchor: .Absolute,
-            offset_y: height.to_i16() - tall.to_i16(),
+            offset_y: y.to_i16(),
             backdrop: false,
         }) { v =>
-            if files > 0 { a.spots.push(Spot { area: Area { x: 0, y: height - tall.to_u64(), wide: width, high: files }, what: .List }) }
+            if files > 0 { a.spots.push(Spot { area: Area { x: 0, y, wide: width, high: files }, what: .List }) }
             if files > 0 { draw_files(mut v, mut a.picker, files) }
-            draw_prompt(mut v, mut a)
+            if !asks_all { draw_prompt(mut v, mut a) }
         }
     }
 }
@@ -611,6 +678,11 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
         .None => "",
         .Quit => "Save ${short_name(a)} before quitting? y: save, n: discard, Esc: cancel",
         .Close => "Save ${short_name(a)} before closing it? y: save, n: discard, Esc: cancel",
+        .ReplaceAll => replace_question(a),
+        .Delete { folder } => {
+            let name = std.path.file_name(a.target) ?? a.target.clone()
+            if folder { "Delete $name and all in it? There is no undo. y: delete, n: cancel" } else { "Delete $name? There is no undo. y: delete, n: cancel" }
+        },
         .Restore => "Found unsaved text of this file. y: bring it back, n: delete it, Esc: later",
         .Overwrite { .. } => "The file changed on disk. y: overwrite, r: load it, n: cancel",
     }
@@ -624,9 +696,11 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
             // The end of a long path says the most.
             v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill, cut: .Left })
             if a.note != "" { v.text(a.note) } else if a.tree.focused { v.text(a.tree.hint(a.file.is_none())) }
+            if a.testing.state != "" { v.text(a.testing.state) }
             if a.file.is_none() || a.tree.focused { return }
             if a.check_state != "" { v.text(a.check_state) }
-            v.text("Ln $line, Col $column")
+            let carets = a.editor.caret_count()
+            v.text(if carets > 1 { "$carets carets" } else { "Ln $line, Col $column" })
         }
     }
 }
@@ -635,8 +709,10 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let finding = a.prompt is .Find { .. }
     let hint = if a.prompt is .Open {
         "Tab: finish the name, Enter: open, Esc: close"
-    } else if a.prompt is .Rename {
+    } else if a.prompt is .Rename || a.prompt is .Move {
         "Enter: rename, Esc: close"
+    } else if a.prompt is .Create {
+        "/ at the end: folder, Enter: create, Esc: close"
     } else if a.prompt is .Search {
         search_hint(a)
     } else if a.has_list() {
@@ -652,17 +728,17 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     }
     // A disabled input can't have the focus, so the other one gets it.
     let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
-    let replacing = a.prompt is .Find { replace: true, .. }
+    let replacing = a.replacing()
     v.row(row) { v =>
-        v.text(if replacing { "Find:   " } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else if a.prompt is .Places { "Place:" } else if a.prompt is .Search { "In files:" } else if a.prompt is .Rename { "Rename:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        v.text(if replacing { if finding { "Find:   " } else { "In files:" } } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else if a.prompt is .Places { "Place:" } else if a.prompt is .Search { "In files:" } else if a.prompt is .Rename || a.prompt is .Move { "Rename:" } else if a.prompt is .Create { "New:" } else { "Go to line:" }, tui.TextOptions { bold: true })
         tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
         v.text(if a.note != "" { a.note } else { hint })
     }
     if replacing {
         v.row(row) { v =>
-            v.text("Replace:", tui.TextOptions { bold: true })
+            v.text(if finding { "Replace:" } else { "Replace: " }, tui.TextOptions { bold: true })
             tui.text_input(mut v, "with", mut a.with, "", tui.TextInputOptions { disabled: !a.in_with })
-            v.text(if a.in_with { "Enter: replace, Ctrl-R: all, Tab: back" } else { "Tab: type here, Ctrl-R: replace all" })
+            v.text(if !finding { "Enter or Ctrl-R: replace all, Tab: other row" } else if a.in_with { "Enter: replace, Ctrl-R: all, Tab: back" } else { "Tab: type here, Ctrl-R: replace all" })
         }
     }
 }

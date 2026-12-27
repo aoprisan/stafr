@@ -116,8 +116,7 @@ priv fn on_offer_key(mut a: App, key: tui.KeyEvent) -> bool {
     if key.code == terminal.KEY_UP { if a.aid.offers.chosen > 0 { a.aid.offers.chosen -= 1 }; return true }
     if key.code != terminal.KEY_ENTER && key.code != terminal.KEY_TAB { return false }
     let word = a.aid.offers.all[a.aid.offers.shown[a.aid.offers.chosen]].label.clone()
-    a.editor.select(a.aid.offers.from, a.editor.caret())
-    a.editor.insert(word)
+    a.editor.replace_back(a.editor.caret() - a.aid.offers.from, word)
     a.aid.offers = Offers {}
     true
 }
@@ -136,6 +135,8 @@ priv fn narrow(mut a: App) {
     let caret = a.editor.caret()
     let text = a.editor.text()
     let shown: Vec<u64> = []
+    // Typing at the carets before this one moves the word along.
+    if a.editor.caret_count() > 1 { a.aid.offers.from = name_start(text, caret) }
     if caret >= a.aid.offers.from && name_start(text, caret) == a.aid.offers.from {
         let typed = text[a.aid.offers.from..caret].clone()
         let start = std.text.ascii_lower_str(typed)

@@ -59,6 +59,8 @@ priv struct Run {
     selected: bool = false
     /// One of the pair of brackets at the caret.
     bracket: bool = false
+    /// Another caret than the terminal's stands here.
+    caret: bool = false
 }
 
 /// Adds the part of line `row` in cells `e.left..e.left + width` to `e.shown`, and how it looks to
@@ -66,7 +68,14 @@ priv struct Run {
 priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64 {
     let from = e.starts[row]
     let to = line_end(e.text, e.starts, row)
-    let selection = e.selection() ?? Range { start: 0, end: 0 }
+    let selected: Vec<Range> = []
+    let carets: Vec<u64> = []
+    if e.selection() is .Some(s) { selected.push(s) }
+    for c in e.more {
+        if left_of(c) > to || right_of(c) < from { continue }
+        selected.push(Range { start: left_of(c), end: right_of(c) })
+        if c.at >= from && c.at <= to { carets.push(c.at) }
+    }
     let spots: Vec<Range> = []
     for s in e.spots { if s.start < to && s.end > from { spots.push(Range { start: s.start, end: s.end }) } }
     let left = e.left
@@ -94,28 +103,45 @@ priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64
                 filled += b - a
             }
         }
+        let caret = carets.len() > 0 && holds(carets, at, g.end)
+        // On a tab, it takes one cell.
+        let end = if caret && e.shown.len() > start && e.text.byte(at) == '\t' { start + 1 } else { e.shown.len() }
         let problem = false
         for s in spots { if s.start <= at && at < s.end { problem = true } }
         push_run(mut e.runs, Run {
             start,
-            end: e.shown.len(),
+            end,
             kind: if m < e.marks.len() { e.marks[m].kind } else { Kind.Plain },
             problem,
             found: f < e.matches.len() && e.matches[f].start <= at,
-            selected: selection.start <= at && at < selection.end,
+            selected: covers(selected, at),
+            caret,
             bracket: e.pair is .Some((a, b)) && (at == a || at == b),
         })
+        if end < e.shown.len() { push_run(mut e.runs, Run { start: end, end: e.shown.len(), selected: covers(selected, at) }) }
         col = after
         at = g.end
     }
     // A selected line break shows as one selected space.
-    if filled < width && col >= left && selection.start <= to && to < selection.end {
+    let caret = carets.contains(to)
+    if filled < width && col >= left && (covers(selected, to) || caret) {
         let start = e.shown.len()
         push_spaces(mut e.shown, 1)
-        push_run(mut e.runs, Run { start, end: start + 1, selected: true })
+        push_run(mut e.runs, Run { start, end: start + 1, selected: covers(selected, to), caret })
         filled += 1
     }
     filled
+}
+
+priv fn covers(ranges: Vec<Range>, at: u64) -> bool {
+    for r in ranges { if r.start <= at && at < r.end { return true } }
+    false
+}
+
+/// Whether one of `places` is in `from..to`.
+priv fn holds(places: Vec<u64>, from: u64, to: u64) -> bool {
+    for p in places { if from <= p && p < to { return true } }
+    false
 }
 
 /// Adds a run, joining it to the last one if they look the same.

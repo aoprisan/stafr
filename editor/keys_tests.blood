@@ -128,3 +128,26 @@ test "Cmd works like Ctrl where the terminal passes it on" {
         assert r.app.editor.text() == "xunu \nț"
     }
 }
+
+test "Ctrl-D adds carets, and copying, pasting and offered words reach all of them" {
+    provide { std.sys.MemFs } {
+        put("/a", "ab țar\nab 🛒\nab")?
+        let r = open_rig("/a")?
+        r.send("\u{4}\u{4}\u{4}")
+        assert shows(r, "3 carets") && r.app.editor.selected_texts() == "ab\nab\nab"
+        r.send("\u{4}")
+        assert shows(r, "No other place")
+        // Cut and put back, one for each.
+        r.send("\u{18}${CTRL_V}!")
+        assert r.app.editor.text() == "ab! țar\nab! 🛒\nab!" && r.app.copied == "ab\nab\nab"
+        r.send(ESC)
+        assert shows(r, "Ln 3, Col 4") && r.app.editor.caret_count() == 1
+        r.send("$CTRL_Z$CTRL_Z")
+        assert r.app.editor.text() == " țar\n 🛒\n"
+        r.send("\u{1b}[1;5H\u{1b}[1;7B")
+        assert shows(r, "2 carets")
+        r.app.editor.goto(1)
+        r.send("\u{1b}a")
+        assert shows(r, "Ln 1") && r.app.editor.selected_text() == "țar"
+    }
+}

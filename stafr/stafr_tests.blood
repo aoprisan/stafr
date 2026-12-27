@@ -252,7 +252,7 @@ test "undoing every edit restores the text" {
         let after = e.text().to_owned()
         let edits = e.input.undo_len()
         let total = 0u64
-        for n in e.steps.undo { total += n.to_u64() }
+        for n in e.steps.undo { total += n.count.to_u64() }
         if total != edits { return false }
         for _i in 0..edits { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
         let undone = e.text() == start
@@ -803,15 +803,15 @@ test "Alt-Up and Alt-Down move lines, and stop at the ends" {
     assert r.e.selected_text() == "\nb" && r.e.position() == (3, 2)
 }
 
-test "Ctrl-D duplicates lines below" {
+test "duplicates lines below" {
     let r = rig("ă\nț 🛒")
     r.e.goto(5)
-    r.key('d', CTRL)
+    r.e.duplicate_lines()
     assert r.e.text() == "ă\nț 🛒\nț 🛒" && r.e.position() == (3, 2)
     r.key('z', CTRL)
     assert r.e.text() == "ă\nț 🛒"
     r.e.select_all()
-    r.key('d', CTRL)
+    r.e.duplicate_lines()
     assert r.e.text() == "ă\nț 🛒\nă\nț 🛒" && r.e.selected_text() == "ă\nț 🛒" && r.e.position() == (4, 4)
 }
 
@@ -1023,4 +1023,46 @@ test "selects, deletes and opens lines" {
     e.delete_lines()
     e.select_lines()
     assert e.selected_text() == ""
+}
+
+test "signs for changes stay on their lines" {
+    let r = rig("unu\ndoi\ntrei\npatru\ncinci\n")
+    r.e.set_changes(r.e.text().to_owned(), [ChangedLine { line: 1, change: .DeletedAbove }, ChangedLine { line: 2, change: .Added }, ChangedLine { line: 3, change: .Changed }, ChangedLine { line: 5, change: .DeletedBelow }])
+    r.draw()
+    assert r.app.row(0) == " 1▔unu" && r.app.row(1) == " 2▎doi" && r.app.row(2) == " 3▎trei" && r.app.row(3) == " 4 patru" && r.app.row(4) == " 5▁cinci"
+    // Typing in a line, and a new one above and below.
+    r.e.goto_line(2, 1)
+    r.e.insert("ș")
+    r.e.insert("\n")
+    assert [c.line for c in r.e.changes()] == [1u64, 2, 4, 6]
+    r.e.goto_line(4, 1)
+    r.e.insert("nou\n")
+    assert [c.line for c in r.e.changes()] == [1u64, 2, 5, 7]
+    // Deleted lines take theirs along.
+    r.e.select(0, r.e.text().len() - "cinci\n".len())
+    r.e.insert("")
+    assert [c.line for c in r.e.changes()] == [1u64]
+    // What they are about may be older than the text.
+    r.e.set_text("x\ny\nunu\n")
+    r.e.set_changes("unu\n", [ChangedLine { line: 1, change: .Changed }])
+    assert r.e.changes() == [ChangedLine { line: 3, change: .Changed }]
+    r.e.set_changes("", [])
+    assert r.e.changes().len() == 0
+}
+
+test "signs never leave the text, whatever happens to it" {
+    verify.property(name: "signs", seed: 3, trials: 200) { mut t =>
+        let r = rig("fn ăț() {\n    \"🛒\"\n}\n\na\nb\n")
+        for _i in 0..t.uint_span(1, 30) {
+            if t.pick(5) == 0 { r.e.set_changes(r.e.text().to_owned(), [ChangedLine { line: n + 1, change: .Changed } for n in 0..r.e.line_count()]) }
+            random_step(mut r.e, mut t)
+            r.draw()
+            let last = 0u64
+            for c in r.e.changes() {
+                if c.line <= last || c.line > r.e.line_count() { return false }
+                last = c.line
+            }
+        }
+        true
+    }
 }

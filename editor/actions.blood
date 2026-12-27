@@ -1,0 +1,157 @@
+/// Creating, renaming and deleting files and folders from the tree.
+namespace editor
+
+/// Whether `path` is the file or folder `at`, or below it.
+priv fn is_under(path: str, at: str) -> bool { path == at || path.starts_with("$at/") }
+
+/// The keys that do something to files. Returns false for any other.
+priv fn on_file_key(mut a: App, key: tui.KeyEvent) -> bool {
+    if key.mods == terminal.MOD_CTRL && key.code == 'n' {
+        // Next to the chosen file, or in the chosen folder.
+        let node = a.tree.chosen_node()
+        let folder = match node { .Some(n) => if n.is_folder { n.path.clone() } else { std.path.parent(n.path) ?? "" }, .None => "" }
+        a.prompt = .Create
+        a.entry = tui.TextInputState.single_line().with_text(if folder == "" { "" } else { "$folder/" })
+        return true
+    }
+    let delete = key.code == terminal.KEY_DELETE || key.code == terminal.KEY_BACKSPACE
+    if key.mods != 0 || (key.code != terminal.KEY_F1 + 1 && !delete) { return false }
+    let .Some(node) = a.tree.chosen_node() else { return true }
+    a.target = std.path.join(a.tree.root, node.path)
+    if delete {
+        if unsaved_under(a, a.target) is .Some(name) { a.note = "$name has unsaved changes"; return true }
+        a.question = .Delete { folder: node.is_folder }
+    } else {
+        a.prompt = .Move
+        a.entry = tui.TextInputState.single_line().with_text(node.path.clone())
+    }
+    true
+}
+
+/// What was typed as a full path, if that is inside the project.
+priv fn App.typed_path(a: App) -> Option<str> {
+    let path = std.path.normalize(std.path.join(a.tree.root, std.text.trim(a.entry.text())))
+    if a.tree.below_root(path) == "" { .None } else { .Some(path) }
+}
+
+/// Does what the prompt for a new file or another name asks for.
+priv fn finish_file_prompt(mut a: App) needs { std.sys.Fs } {
+    let creates = a.prompt is .Create
+    let typed = std.text.trim(a.entry.text())
+    let to = a.typed_path()
+    a.close_prompt()
+    if typed == "" { return }
+    let .Some(path) = to else { a.note = "That is not inside ${a.tree.root}"; return }
+    if creates { create(mut a, path, typed.ends_with("/")) } else { move_to(mut a, path) }
+}
+
+priv fn create(mut a: App, path: str, folder: bool) needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.exists(path)? { a.note = "${a.tree.below_root(path)} is already there"; return }
+        if folder {
+            std.sys.Fs.make_dir_all(path)?
+        } else {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? a.tree.root)?
+            std.sys.Fs.close(std.sys.Fs.open(path, .CreateNew)?)?
+        }
+    } catch { std.sys.IoError { kind, .. } => { a.note = "Not created: ${kind.message()}"; return } }
+    if folder { reread_tree(mut a, path); return }
+    go_to(mut a, Place { path: from_here(path) })
+    reread_tree(mut a, path)
+}
+
+/// Shows the tree as it is now, with the one at `path` chosen.
+priv fn reread_tree(mut a: App, path: str) needs { std.sys.Fs } {
+    let root = a.tree.root.clone()
+    a.tree.read(root)
+    a.tree.reveal(path)
+    a.aid.stale = true
+    a.disk += 1
+}
+
+/// The path of a file after `from` became `to`.
+priv fn moved(path: str, from: str, to: str) -> str {
+    if is_under(path, from) { "$to${path[from.len()..path.len()]}" } else { path.clone() }
+}
+
+/// Gives the chosen file or folder another path. Open files follow, with their unsaved changes.
+priv fn move_to(mut a: App, to: str) needs { std.sys.Fs } {
+    let from = a.target.clone()
+    if to == from { return }
+    if is_under(to, from) { a.note = "A folder can't go into itself"; return }
+    try {
+        // Where case makes no difference, a name can stand in its own way.
+        if std.sys.Fs.exists(to)? {
+            let (old, new) = (std.sys.Fs.stat(from)?, std.sys.Fs.stat(to)?)
+            if old.inode != new.inode || old.dev != new.dev { a.note = "${a.tree.below_root(to)} is already there"; return }
+        }
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? a.tree.root)?
+        std.sys.Fs.rename(from, to)?
+    } catch { std.sys.IoError { kind, .. } => { a.note = "Not renamed: ${kind.message()}"; return } }
+    a.closed = [Place { path: moved(p.path, from, to), line: p.line, column: p.column } for p in a.closed]
+    a.aid.back = [Place { path: moved(p.path, from, to), line: p.line, column: p.column } for p in a.aid.back]
+    swap_out(mut a)
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            let old = a.panes[p].docs[at].file.path.clone()
+            if !is_under(old, from) { continue }
+            a.panes[p].docs[at].move_file(moved(old, from, to), from_here(moved(old, from, to)))
+            a.gone.push(old)
+            keep_again(mut a, p, at)
+        }
+    }
+    swap_in(mut a)
+    reread_tree(mut a, to)
+    want_check(mut a)
+    a.note = "Now ${a.tree.below_root(to)}"
+}
+
+priv fn Doc.move_file(mut d: Doc, path: str, name: str) {
+    let was = d.file.language()
+    d.file.path = path.clone()
+    d.file.name = name.clone()
+    if d.file.language() == was { return }
+    d.editor.set_colours(colours_for(d.file.language()))
+    d.editor.set_problems(d.saved, [])
+    d.check_state = ""
+    d.check_root = ""
+}
+
+/// Orders a copy of the unsaved text of a tab, which has changed while it wasn't in use.
+priv fn keep_again(mut a: App, pane: u64, at: u64) {
+    let path = a.panes[pane].docs[at].file.path.clone()
+    if a.keep_in == "" { return }
+    if !a.panes[pane].docs[at].modified {
+        if a.panes[pane].docs[at].kept.take() is .Some(_) { a.gone.push(path) }
+        return
+    }
+    a.panes[pane].docs[at].kept = .Some((path.clone(), a.panes[pane].docs[at].editor.revision()))
+    a.changed.retain { one => one.0 != path }
+    a.changed.push((path, a.panes[pane].docs[at].editor.text().to_owned()))
+}
+
+/// The name of an open file with unsaved changes at `path` or below it.
+priv fn unsaved_under(a: App, path: str) -> Option<str> {
+    if is_under(a.file.path, path) && a.modified() { return .Some(std.path.file_name(a.file.path) ?? "") }
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            let d: view Doc = a.panes[p].docs[at]
+            if !a.in_use(p, at) && d.modified && is_under(d.file.path, path) { return .Some(std.path.file_name(d.file.path) ?? "") }
+        }
+    }
+    .None
+}
+
+/// Deletes the chosen file or folder. Its tabs close.
+priv fn delete_target(mut a: App, folder: bool) needs { std.sys.Fs } {
+    let path = a.target.clone()
+    try {
+        // A link goes, and what it leads to stays.
+        if folder && std.sys.Fs.lstat(path)?.kind is .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+    } catch { std.sys.IoError { kind, .. } => { a.note = "Not deleted: ${kind.message()}"; reread_tree(mut a, path); return } }
+    close_under(mut a, path)
+    let name = a.tree.below_root(path)
+    reread_tree(mut a, std.path.parent(path) ?? "")
+    want_check(mut a)
+    a.note = "Deleted $name"
+}

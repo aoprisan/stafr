@@ -8,14 +8,30 @@ priv struct Patch { at: u64, deleted: u64, text: str }
 /// selection stay on the same text.
 priv fn apply_patches<H: Highlighter>(mut e: Editor<H>, patches: Vec<Patch>) {
     if patches.len() == 0 { return }
+    let was = carets_now(e)
+    let (list, main) = all_carets(e)
+    for c in mut list {
+        // At an edge of a selection, what is put in stays inside.
+        let (from, at) = (moved(patches, c.from, c.from >= c.at), moved(patches, c.at, c.at >= c.from))
+        c.from = from
+        c.at = at
+    }
+    write_patches(mut e, patches, .Other)
+    if list.len() > 1 {
+        put_carets(mut e, list, main)
+        note_carets(mut e, was, .Other)
+    } else {
+        e.select(list[0].from, list[0].at)
+    }
+}
+
+/// Changes the text as the patches say, and leaves the caret anywhere.
+priv fn write_patches<H: Highlighter>(mut e: Editor<H>, patches: Vec<Patch>, typing: Typing) {
     let end = patches[patches.len() - 1]
     // Whole lines, because `tui` widens an edit that starts or ends inside a character.
     let from = e.starts[row_of(e.starts, patches[0].at)]
     let to = line_end(e.text, e.starts, row_of(e.starts, end.at + end.deleted))
     if to < e.text.len() && to > from && e.text.byte(to - 1) == '\r' { to += 1 }
-    let selection = e.selection()
-    let caret = e.caret()
-    let backwards = selection is .Some(s) && s.start == caret
     let out = ""
     let done = from
     for p in patches {
@@ -24,16 +40,8 @@ priv fn apply_patches<H: Highlighter>(mut e: Editor<H>, patches: Vec<Patch>) {
         done = p.at + p.deleted
     }
     out.push(e.text[done..to])
-    let goal = if selection is .Some(s) {
-        let (a, b) = (moved(patches, s.start, false), moved(patches, s.end, true))
-        if backwards { (b, a) } else { (a, b) }
-    } else {
-        let at = moved(patches, caret, true)
-        (at, at)
-    }
     let _ = e.input.replace_range(from, to, out)
-    sync(mut e)
-    e.select(goal.0, goal.1)
+    sync(mut e, typing)
 }
 
 /// Puts `text` in place of the bytes in `range`.
@@ -70,6 +78,20 @@ priv fn moved(patches: Vec<Patch>, at: u64, after: bool) -> u64 {
     at + added - removed
 }
 
+/// The rows that the selections touch and those of the carets, in order, for changes to each of them.
+priv fn all_chosen_rows<H: Highlighter>(e: Editor<H>) -> Vec<u64> {
+    let (list, _) = all_carets(e)
+    let out: Vec<u64> = []
+    for c in list {
+        let last = row_of(e.starts, right_of(c))
+        if c.from != c.at && e.starts[last] == right_of(c) { last -= 1 }
+        for row in row_of(e.starts, left_of(c))..fold_end(e.folds, last) + 1 {
+            if out.len() == 0 || out[out.len() - 1] < row { out.push(row) }
+        }
+    }
+    out
+}
+
 /// The rows that the selection touches, or the caret's. A selection that ends at the start of a
 /// line leaves that line out. Lines hidden under the last one count too.
 priv fn chosen_rows<H: Highlighter>(e: Editor<H>) -> (u64, u64) {
@@ -89,11 +111,11 @@ priv fn code_start<H: Highlighter>(e: Editor<H>, row: u64) -> u64 {
 
 priv fn is_blank<H: Highlighter>(e: Editor<H>, row: u64) -> bool { code_start(e, row) == line_end(e.text, e.starts, row) }
 
-/// Moves the caret's line, or every line in the selection, one step right. Skips empty lines.
+/// Moves the caret's line, or every line in the selection, one step right. With several carets, this and
+/// the next two are for the lines of each. Skips empty lines.
 pub fn Editor.indent<H: Highlighter>(mut e: Editor<H>) {
-    let (first, last) = chosen_rows(e)
     let patches: Vec<Patch> = []
-    for row in first..last + 1 {
+    for row in all_chosen_rows(e) {
         if !is_blank(e, row) { patches.push(Patch { at: e.starts[row], deleted: 0, text: "    " }) }
     }
     apply_patches(mut e, patches)
@@ -101,9 +123,8 @@ pub fn Editor.indent<H: Highlighter>(mut e: Editor<H>) {
 
 /// Moves the caret's line, or every line in the selection, up to one step left.
 pub fn Editor.unindent<H: Highlighter>(mut e: Editor<H>) {
-    let (first, last) = chosen_rows(e)
     let patches: Vec<Patch> = []
-    for row in first..last + 1 {
+    for row in all_chosen_rows(e) {
         let from = e.starts[row]
         let to = code_start(e, row)
         let at = from
@@ -118,11 +139,11 @@ pub fn Editor.unindent<H: Highlighter>(mut e: Editor<H>) {
 /// of them are comments already, removes the signs. Skips empty lines.
 pub fn Editor.toggle_comment<H: Highlighter>(mut e: Editor<H>, sign: str) {
     if sign == "" { return }
-    let (first, last) = chosen_rows(e)
+    let rows = all_chosen_rows(e)
     let commented = true
     // The signs line up at the smallest indent.
     let indent: Option<u64> = .None
-    for row in first..last + 1 {
+    for row in rows {
         if is_blank(e, row) { continue }
         let code = code_start(e, row)
         let depth = code - e.starts[row]
@@ -130,7 +151,7 @@ pub fn Editor.toggle_comment<H: Highlighter>(mut e: Editor<H>, sign: str) {
         if !e.text[code..line_end(e.text, e.starts, row)].starts_with(sign) { commented = false }
     }
     let patches: Vec<Patch> = []
-    for row in first..last + 1 {
+    for row in rows {
         if is_blank(e, row) { continue }
         if commented {
             let at = code_start(e, row)
@@ -147,6 +168,7 @@ pub fn Editor.toggle_comment<H: Highlighter>(mut e: Editor<H>, sign: str) {
 /// Replaces the selected match with `text` and selects the next one. If no match is selected, only
 /// selects the next one. Returns whether it replaced anything.
 pub fn Editor.replace_match<H: Highlighter>(mut e: Editor<H>, text: str) -> bool {
+    let _ = e.drop_carets()
     let hit = e.match_number() > 0
     if hit {
         let end = (e.selection() ?? Range { start: 0, end: 0 }).start + text.len()
@@ -162,7 +184,7 @@ pub fn Editor.replace_match<H: Highlighter>(mut e: Editor<H>, text: str) -> bool
 pub fn Editor.replace_all<H: Highlighter>(mut e: Editor<H>, text: str) -> u64 {
     let patches: Vec<Patch> = []
     for m in e.matches { patches.push(Patch { at: m.start, deleted: m.end - m.start, text: text.clone() }) }
-    e.anchor = .None
+    e.goto(e.caret())
     apply_patches(mut e, patches)
     patches.len()
 }

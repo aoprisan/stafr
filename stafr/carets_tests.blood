@@ -1,0 +1,213 @@
+/// Several carets.
+namespace stafr
+
+const CTRL_ALT: u8 = terminal.MOD_CTRL | terminal.MOD_ALT
+
+/// The text with `|` at each caret, and `<` and `>` around what is selected.
+fn marked(e: Editor<Sample>) -> str {
+    let out = ""
+    let done = 0u64
+    let (list, _) = all_carets(e)
+    for c in list {
+        out.push(e.text[done..left_of(c)])
+        if c.from == c.at { out.push("|") } else { out.push("<"); out.push(e.text[left_of(c)..right_of(c)]); out.push(">") }
+        done = right_of(c)
+    }
+    out.push(e.text[done..e.text.len()])
+    out
+}
+
+/// In order, apart from each other, between characters, and the text's own caret is where it says.
+fn carets_ok(e: Editor<Sample>) -> bool {
+    let (list, main) = all_carets(e)
+    let last: Option<Caret> = .None
+    for c in list {
+        if right_of(c) > e.text.len() || !e.text.is_char_boundary(c.at) || !e.text.is_char_boundary(c.from) { return false }
+        if last is .Some(l) && (left_of(c) < right_of(l) || (left_of(c) == right_of(l) && (c.from == c.at || l.from == l.at))) { return false }
+        last = .Some(c)
+    }
+    list[main] == main_caret(e)
+}
+
+test "Ctrl-D selects the word, then the next places with it" {
+    let r = rig("țar ab țar\nțară țar ȚAR")
+    r.e.goto(4)
+    r.key('d', CTRL)
+    assert marked(r.e) == "<țar> ab țar\nțară țar ȚAR"
+    r.key('d', CTRL)
+    assert marked(r.e) == "<țar> ab <țar>\nțară țar ȚAR" && r.e.position() == (1, 11)
+    // Not the start of a longer word, nor another case.
+    r.key('d', CTRL)
+    assert marked(r.e) == "<țar> ab <țar>\nțară <țar> ȚAR"
+    r.key('d', CTRL)
+    assert r.e.caret_count() == 3 && !r.e.add_next()
+    r.key(0x219, 0)
+    r.key('!', 0)
+    assert marked(r.e) == "ș!| ab ș!|\nțară ș!| ȚAR"
+    r.key(terminal.KEY_BACKSPACE, 0)
+    assert marked(r.e) == "ș| ab ș|\nțară ș| ȚAR"
+    // One step for the word, one for what was erased, and the carets come along.
+    r.key('z', CTRL)
+    r.key('z', CTRL)
+    assert marked(r.e) == "<țar> ab <țar>\nțară <țar> ȚAR"
+    r.key('y', CTRL)
+    assert marked(r.e) == "ș!| ab ș!|\nțară ș!| ȚAR"
+    r.key(terminal.KEY_ESCAPE, 0)
+    assert marked(r.e) == "ș! ab ș!\nțară ș!| ȚAR"
+}
+
+test "a selection that isn't a word is found inside others, from the caret round to the start" {
+    let r = rig("aab ab xab")
+    r.e.select(4, 6)
+    r.key('d', CTRL)
+    r.key('d', CTRL)
+    assert marked(r.e) == "a<ab> <ab> x<ab>"
+    // Backwards, and nothing at all.
+    r.e.select(6, 4)
+    assert r.e.add_all() == 3 && marked(r.e) == "a<ab> <ab> x<ab>"
+    let e = Editor.new(" + ", Sample {})
+    assert !e.add_next() && e.add_all() == 0 && e.caret_count() == 1
+}
+
+test "Ctrl-Shift-L selects all of them" {
+    let r = rig("ab abc\nab\nab")
+    r.e.goto(7)
+    r.key('l', CTRL | terminal.MOD_SHIFT)
+    assert marked(r.e) == "<ab> abc\n<ab>\n<ab>" && r.e.position() == (2, 3)
+    r.key('x', 0)
+    assert r.e.text() == "x abc\nx\nx"
+}
+
+test "carets go up and down, and every one takes the keys" {
+    let r = rig("unu\nț\npatru")
+    r.e.goto(3)
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    assert marked(r.e) == "unu|\nț|\npatru"
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    assert marked(r.e) == "unu|\nț|\np|atru"
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    r.key(terminal.KEY_LEFT, 0)
+    assert marked(r.e) == "un|u\n|ț\n|patru"
+    r.key(terminal.KEY_END, terminal.MOD_SHIFT)
+    assert marked(r.e) == "un<u>\n<ț>\n<patru>" && r.e.selected_texts() == "u\nț\npatru"
+    // A line for each caret, or everything to all.
+    r.e.paste(std.bytes.of_str("1\r2\r3\r"))
+    assert marked(r.e) == "un1|\n2|\n3|"
+    r.e.paste(std.bytes.of_str("a\rb"))
+    assert marked(r.e) == "un1a\nb|\n2a\nb|\n3a\nb|"
+    r.key('z', CTRL)
+    r.key(terminal.KEY_HOME, 0)
+    r.key(terminal.KEY_DELETE, 0)
+    assert marked(r.e) == "|n1\n|\n|"
+    // Those that meet become one.
+    r.key(terminal.KEY_DELETE, 0)
+    assert marked(r.e) == "|1|" || marked(r.e) == "|1\n|"
+    r.key(terminal.KEY_UP, CTRL_ALT)
+    r.key(terminal.KEY_UP, 0)
+    assert carets_ok(r.e)
+}
+
+test "indents, comments, breaks and closes lines at every caret" {
+    let r = rig("    a {\n    b {\nc")
+    r.e.goto(7)
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    r.key(terminal.KEY_ENTER, 0)
+    assert marked(r.e) == "    a {\n        |\n    b {\n        |\nc"
+    r.key('}', 0)
+    assert marked(r.e) == "    a {\n    }|\n    b {\n    }|\nc"
+    r.e.toggle_comment("//")
+    assert marked(r.e) == "    a {\n    // }|\n    b {\n    // }|\nc"
+    r.key(terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert marked(r.e) == "    a {\n// }|\n    b {\n// }|\nc"
+    r.key('w', CTRL)
+    assert marked(r.e) == "    a {\n// |\n    b {\n// |\nc"
+    r.key('u', CTRL)
+    r.key(terminal.KEY_TAB, 0)
+    assert marked(r.e) == "    a {\n    |\n    b {\n    |\nc"
+    for _i in 0..7 { r.key('z', CTRL) }
+    assert marked(r.e) == "    a {|\n    b {|\nc"
+}
+
+fn Rig.reversed(r: Rig, col: u64, row: u64) -> bool {
+    terminal.cell_style(r.app.rt.grid, col, row).attr.bits & ui.tokens.ATTR_REVERSE != 0
+}
+
+test "other carets show, and problems stay in place" {
+    let r = rig("ab ț\n\nab")
+    r.e.set_problems(r.e.text().to_owned(), [problem(1, 4, "x"), problem(3, 1, "y")])
+    r.e.goto(0)
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    assert r.reversed(3, 0) && r.reversed(3, 1) && !r.reversed(3, 2) && !r.reversed(4, 0)
+    r.key('\u{219}', 0)
+    r.key(terminal.KEY_ENTER, 0)
+    assert r.e.problems() == [problem(2, 4, "x"), problem(6, 1, "y")]
+}
+
+test "finishing a word does so at every caret with the same start" {
+    let e = Editor.new("a.le x.le y.k", Sample {})
+    e.goto(9)
+    e.more = [Caret { from: 4, at: 4 }, Caret { from: 13, at: 13 }]
+    e.replace_back(2, "len")
+    assert marked(e) == "a.len| x.len| y.k|"
+}
+
+test "typing what is selected leaves the caret after it" {
+    let e = Editor.new("ab", Sample {})
+    e.select(0, 1)
+    let _ = e.handle_key(tui.KeyEvent { code: 'a' })
+    let _ = e.handle_key(tui.KeyEvent { code: 'x' })
+    assert marked(e) == "ax|b"
+}
+
+test "a key does the same at each of several carets as at one" {
+    verify.property(name: "same", seed: 5, trials: 500) { mut t =>
+        let line = ""
+        for _i in 0..t.uint_span(0, 6) { line.push(["a", "ab ", "ș", "🛒", "👨‍👩‍👧", "    ", "\t", "{", "."][t.pick(9)]) }
+        let one = Editor.new("--\n$line\n--", Sample {})
+        let two = Editor.new("--\n$line\n--\n$line\n--", Sample {})
+        let at = 3 + t.uint_span(0, line.len())
+        one.goto(at)
+        at = one.caret()
+        two.goto(line.len() + 4 + at)
+        two.more = [Caret { from: at, at }]
+        for _i in 0..t.uint_span(1, 6) {
+            let keys: [(u32, u8); 16] = [
+                ('x', 0), (0x219, 0), (' ', 0), ('}', 0), (terminal.KEY_ENTER, 0), (terminal.KEY_BACKSPACE, 0), (terminal.KEY_DELETE, 0),
+                (terminal.KEY_LEFT, 0), (terminal.KEY_RIGHT, terminal.MOD_SHIFT), (terminal.KEY_LEFT, terminal.MOD_SHIFT), (terminal.KEY_HOME, 0), (terminal.KEY_END, 0),
+                (terminal.KEY_TAB, 0), ('k', CTRL), ('u', CTRL), ('w', CTRL),
+            ]
+            let (code, mods) = keys[t.pick(16)]
+            // Not into the lines around, which the two share.
+            if one.position().0 == 1 || one.caret() + 3 >= one.text().len() || (one.anchor ?? 9) < 3 { break }
+            let _ = one.handle_key(tui.KeyEvent { code, mods })
+            let _ = two.handle_key(tui.KeyEvent { code, mods })
+        }
+        if !one.text().starts_with("--\n") { return true }
+        if two.text() != "${one.text()}${one.text()[2..one.text().len()]}" || !carets_ok(two) || two.caret_count() != 2 { return false }
+        two.more[0] == main_caret(one)
+    }
+}
+
+test "whatever happens, the carets are in order and in the text" {
+    verify.property(name: "carets", seed: 9, trials: 300) { mut t =>
+        let start = "fn ăț() {\n    \"🛒\"\n}\n\nab ab\r\n\tab\n"
+        let r = rig(start)
+        for _i in 0..t.uint_span(1, 40) {
+            match t.pick(4) {
+                0 => { let _ = r.e.add_next() },
+                1 => { let _ = r.e.add_row(t.pick(2) == 0) },
+                2 => {
+                    let codes = [terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_HOME, terminal.KEY_END, terminal.KEY_TAB, terminal.KEY_BACKSPACE, 'w', 'z', 'y']
+                    let i = t.pick(codes.len())
+                    let _ = r.e.handle_key(tui.KeyEvent { code: codes[i], mods: if i > 7 || t.pick(4) == 0 { terminal.MOD_CTRL } else if i < 6 && t.pick(3) == 0 { terminal.MOD_SHIFT } else { 0 } })
+                },
+                _ => random_step(mut r.e, mut t),
+            }
+            r.draw()
+            if !carets_ok(r.e) { return false }
+        }
+        for _i in 0..60 { let _ = r.e.handle_key(tui.KeyEvent { code: 'z', mods: terminal.MOD_CTRL }) }
+        r.e.text() == start
+    }
+}

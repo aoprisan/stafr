@@ -18,6 +18,8 @@ pub struct Picker {
     /// For text that was found, what to say before each line, and where the text is in it.
     pub names: Vec<str> = []
     pub marks: Vec<stafr.Range> = []
+    /// What will replace the text that was found.
+    priv with: Option<str> = .None
     /// Whether `files` holds only a part of them.
     pub cut_short: bool = false
     /// Indices of the matching files, best first.
@@ -41,7 +43,9 @@ priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
 pub fn open_folder(folder: str) -> std.Result<App, str> needs { std.sys.Fs } {
     let a = App.new(no_file(), "")
     a.note = ""
-    if open_project(mut a, folder) { .Ok(move a) } else { .Err(a.note) }
+    if !open_project(mut a, folder) { return .Err(a.note) }
+    a.session = a.project.clone() ?? ""
+    .Ok(move a)
 }
 
 /// Makes `folder` the project and shows its tree. Returns false, with a note why, if it can't be read.
@@ -180,7 +184,8 @@ priv fn draw_found(mut v: tui.View<Msg>, p: Picker, i: u64, chosen: bool) {
     let (line, mark) = (p.files[i].clone(), p.marks[i])
     v.text_untrusted("${p.names[i]}  ", tui.TextOptions { foreground: if chosen { tui.Color.default() } else { palette.gutter } })
     v.text_untrusted(line[0..mark.start])
-    v.text_untrusted(line[mark.start..mark.end], tui.TextOptions { bold: true, underline: true })
+    v.text_untrusted(line[mark.start..mark.end], tui.TextOptions { bold: true, underline: p.with is .None, strike: p.with is .Some(_) })
+    if p.with is .Some(new) { v.text_untrusted(new, tui.TextOptions { bold: true, foreground: if chosen { tui.Color.default() } else { palette.string } }) }
     v.text_untrusted(line[mark.end..line.len()])
 }
 

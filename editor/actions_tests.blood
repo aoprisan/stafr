@@ -1,0 +1,100 @@
+/// Creating, renaming and deleting in the tree.
+namespace editor
+
+const DELETE: str = "\u{1b}[3~"
+const CTRL_N: str = "\u{e}"
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+test "creates files and folders next to the chosen one" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = folder_rig("/p")?
+        r.send(CTRL_N)
+        assert r.app.entry.text() == "a/" && shows(r, "New:")
+        r.send("nou/ț🛒.blood\r")
+        assert r.app.file.path == "/p/a/nou/ț🛒.blood" && !r.app.file.is_new() && !r.app.tree.focused
+        assert disk("/p/a/nou/ț🛒.blood")? == "" && chosen(r.app.tree) == "a/nou/ț🛒.blood"
+        r.send("$CTRL_E$CTRL_N")
+        assert r.app.entry.text() == "a/nou/"
+        r.send("\u{15}gol/\r")
+        assert exists("/p/gol") && chosen(r.app.tree) == "gol" && r.app.tree.focused
+        // Never over something, nor outside.
+        for bad in ["b.blood", "gol/", "../x", "/x", "."] {
+            r.send("$CTRL_N\u{15}$bad\r")
+            assert (shows(r, "already there") || shows(r, "not inside")) && r.app.prompt is .None
+        }
+        r.send("$CTRL_N\u{15}b.blood/x\r")
+        assert shows(r, "Not created")
+        assert disk("/p/b.blood")? == "ț" && !exists("/x")
+        r.send("$CTRL_N\u{15}\r$CTRL_N$ESC")
+        assert r.app.note == "" && r.app.tree.focused
+    }
+}
+
+test "renames and moves, and open files follow with their changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_tree()?
+        let r = come_back("/p")?
+        r.send("$CTRL_O/p/a/x 🛒.md\ry")
+        let orders = r.app.to_keep()
+        r.send("$CTRL_O/p/a/în/țară.md\r$CTRL_O/p/b.blood\r$SPLIT")
+        r.send("$CTRL_E")
+        r.app.tree.lay_out("a")
+        r.send(F2)
+        assert r.app.entry.text() == "a" && shows(r, "Rename:")
+        r.send("\u{15}Zid/nou\r")
+        assert !exists("/p/a") && exists("/p/Zid/nou/în/țară.md") && chosen(r.app.tree) == "Zid/nou" && panes_ok(r.app)
+        assert r.app.panes[0].docs[0].file.path == "/p/Zid/nou/x 🛒.md" && r.app.panes[0].docs[0].modified
+        // The copy of its unsaved text moves too.
+        for o in r.app.to_keep() { orders.push(o.clone()) }
+        keep_all(move orders, "7")
+        assert find_copy("/state/stafr", "/p/a/x 🛒.md", "") is .None
+        assert find_copy("/state/stafr", "/p/Zid/nou/x 🛒.md", "") is .Some(_)
+        // The file in use, into another language and back.
+        r.app.tree.lay_out("b.blood")
+        r.send("$F2\u{8}\u{8}\u{8}\u{8}\u{8}md\r")
+        assert r.app.file.path == "/p/b.md" && r.app.file.language() == "" && r.app.check_state == "" && panes_ok(r.app)
+        r.send("${ESC}z$CTRL_S")
+        assert disk("/p/b.md")? == "zț" && !exists("/p/b.blood")
+        // Never over another one, into itself or outside.
+        r.send(CTRL_E)
+        for bad in ["A.md", "../b.md", "b.md", ""] {
+            r.send("$F2\u{15}$bad\r")
+            assert exists("/p/b.md") && disk("/p/A.md")? == "ț" && !exists("/b.md")
+        }
+        r.app.tree.lay_out("Zid")
+        r.send("$F2/x\r")
+        assert shows(r, "into itself") && exists("/p/Zid/z")
+    }
+}
+
+test "deletes after a question, and closes the tabs" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = open_rig("/p/a/x 🛒.md")?
+        r.send("$CTRL_O/p/a/în/țară.md\r$SPLIT$CTRL_O/p/A.md\r")
+        r.app.project = .Some("/p")
+        r.send(CTRL_E)
+        r.app.tree.lay_out("a")
+        r.send(DELETE)
+        assert shows(r, "Delete a and all in it? There is no undo.")
+        r.send("n")
+        assert exists("/p/a/x 🛒.md") && r.app.question is .None
+        r.send("\u{7f}")
+        r.send("y")
+        assert !exists("/p/a") && shows(r, "Deleted a") && r.app.tree.focused && panes_ok(r.app)
+        assert r.app.panes.len() == 1 && r.app.panes[0].docs.len() == 1 && r.app.file.path == "/p/A.md"
+        // Not while something in it is unsaved.
+        r.send("${ESC}x$CTRL_E$DELETE")
+        assert shows(r, "A.md has unsaved changes") && r.app.question is .None
+        r.send("$ESC$CTRL_Z$CTRL_E$DELETE")
+        r.send("y")
+        assert !exists("/p/A.md") && r.app.file.is_none() && r.app.tree.focused && r.app.panes.len() == 1
+        // The last ones, down to an empty folder.
+        while r.app.tree.rows.len() > 0 { r.send(DELETE); r.send("y") }
+        assert r.app.tree.rows.len() == 0 && exists("/p")
+        r.send("$DELETE$F2")
+        assert r.app.question is .None && r.app.prompt is .None
+    }
+}

@@ -1,0 +1,169 @@
+/// What changed since the last commit, away from the thread that draws and reads keys. The tree and the
+/// line numbers show it.
+///
+/// It only ever reads. `git` runs without the locks that could get in the way of another one, and without
+/// a file monitor, which a repository's settings could make any program.
+namespace editor
+
+const GIT: [str; 4] = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"]
+
+/// Files up to this size have signs. Larger ones would take too long.
+const MOST_COMPARED: u64 = 5_000_000
+
+/// A file to compare with the last commit. Every ask has all it needs, so only the newest one counts.
+pub struct Compare {
+    /// The full path, or "" to look only at which files changed.
+    pub path: str
+    pub text: str
+    /// A folder in the repository.
+    pub folder: str
+    /// Counts the times that the disk may have changed.
+    pub reread: u64
+}
+
+/// How a file differs from the last commit.
+@derive(std.Eq, std.Show, Copy)
+pub enum FileChange { New, Changed, Clashes }
+
+pub struct Compared {
+    /// As in the question.
+    pub path: str
+    pub text: str
+    pub lines: Vec<stafr.ChangedLine>
+    /// Full paths of the changed files, if they were read again. One that ends in `/` is a folder with
+    /// new files only.
+    pub files: Option<Vec<(str, FileChange)>>
+}
+
+/// What is known from the last time.
+priv struct Known { root: str, reread: u64, path: str, base: Option<str> }
+
+/// Serves questions until the channel closes.
+pub fn serve_compares(asks: std.sync.Channel<Compare>, report: |move Msg| -> ()) needs { std.sys.Fs, std.sys.Process } {
+    let known: Option<Known> = .None
+    loop {
+        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        while asks.len() > 0 { if asks.try_recv() is .Ok(newer) { ask = newer } }
+        let near = if ask.path == "" { std.path.join(ask.folder, "x") } else { ask.path.clone() }
+        let root = folder_with(near, [".git"]) ?? ""
+        let same = if known is .Some(k) { k.root == root && k.reread == ask.reread } else { false }
+        let files: Option<Vec<(str, FileChange)>> = .None
+        if !same { files = .Some(if root == "" { [] } else { read_status(git(root, ["status", "--porcelain=v1", "-z"]) { asks.is_closed() }.unwrap_or(""), root) }) }
+        if !same || (if known is .Some(k) { k.path != ask.path } else { true }) {
+            let base: Option<str> = .None
+            if root != "" && ask.path != "" {
+                base = git(root, ["cat-file", "blob", "HEAD:${std.path.relative(root, ask.path)}"]) { asks.is_closed() }
+                if base is .Some(text) && all_crlf(text) { base = .Some(std.text.replace(text, "\r\n", "\n")) }
+            }
+            known = .Some(Known { root, reread: ask.reread, path: ask.path.clone(), base })
+        }
+        let lines: Vec<stafr.ChangedLine> = []
+        if known is .Some(k) && k.base is .Some(base) && base.len() <= MOST_COMPARED && ask.text.len() <= MOST_COMPARED { lines = changed_lines(base, ask.text) }
+        report(.Compared(Compared { path: ask.path.clone(), text: ask.text.clone(), lines: move lines, files: move files }))
+    }
+}
+
+/// The output of `git`, or nothing if it isn't there, fails, or says something that isn't text.
+priv fn git(root: str, words: [str], stopped: || -> bool) -> Option<str> needs { std.sys.Process } {
+    let all: Vec<str> = [w.clone() for w in GIT]
+    for w in words { all.push(w.clone()) }
+    try {
+        let .Some((out, good)) = run_command(all, root, stopped)? else { return .None }
+        if !good { return .None }
+        let text = std.text.from_utf8_slice(out)?
+        .Some(text.clone())
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Reads the output of `git status --porcelain=v1 -z`: two letters, a space and a path, each with a zero
+/// byte after it. One that was renamed has its old path as the next.
+priv fn read_status(output: str, root: str) -> Vec<(str, FileChange)> {
+    let out: Vec<(str, FileChange)> = []
+    let skip = false
+    for item in output.split("\0") {
+        if skip { skip = false; continue }
+        if item.len() < 4 || item.byte(2) != ' ' { continue }
+        let (x, y) = (item.byte(0), item.byte(1))
+        skip = x == 'R' || x == 'C'
+        let change: FileChange = if x == 'U' || y == 'U' || (x == y && (x == 'A' || x == 'D')) { .Clashes } else if x == '?' || x == 'A' { .New } else { .Changed }
+        // `join` would lose the slash of a folder.
+        out.push(("${if root == "/" { "" } else { root }}/${item[3..item.len()]}", change))
+    }
+    out
+}
+
+/// The lines of `new` that differ from `old`.
+priv fn changed_lines(old: str, new: str) -> Vec<stafr.ChangedLine> {
+    let out: Vec<stafr.ChangedLine> = []
+    let edits = diff.diff_lines(old, new)
+    let i = 0u64
+    while i < edits.len() {
+        if edits[i].op is .Equal { i += 1; continue }
+        let from = edits[i].b_start
+        let removed = 0u64
+        let added = 0u64
+        while i < edits.len() && !(edits[i].op is .Equal) { removed += edits[i].a_len; added += edits[i].b_len; i += 1 }
+        for row in from..from + added { out.push(stafr.ChangedLine { line: row + 1, change: if removed == 0 { .Added } else { .Changed } }) }
+        if added == 0 { out.push(if from == 0 { stafr.ChangedLine { line: 1, change: .DeletedAbove } } else { stafr.ChangedLine { line: from, change: .DeletedBelow } }) }
+    }
+    out
+}
+
+/// Asks what changed, if the file in use, its text or the disk isn't as it was when last asked.
+priv fn want_compare(mut a: App) {
+    if a.file.is_none() && !a.tree.shown { return }
+    let now = (a.file.path.clone(), a.editor.revision(), a.disk)
+    if a.compared_at == now { return }
+    a.compared_at = now
+    let folder = if a.file.is_none() || a.tree.root != "" { a.tree.root.clone() } else { std.path.parent(a.file.path) ?? "/" }
+    a.compare = .Some(Compare { path: a.file.path.clone(), text: a.editor.text().to_owned(), folder, reread: a.disk })
+}
+
+/// Another editor is in use, which counts its changes on its own.
+priv fn forget_compared(mut a: App) { a.compared_at = ("", 0, 0) }
+
+/// Shows what changed, in every pane with the file.
+priv fn on_compared(mut a: App, move c: Compared) {
+    swap_out(mut a)
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            if c.path != "" && a.panes[p].docs[at].file.path == c.path { a.panes[p].docs[at].editor.set_changes(c.text, c.lines) }
+        }
+    }
+    swap_in(mut a)
+    if c.files is .Some(files) { a.tree.set_changed(files) }
+}
+
+/// Remembers which files changed, and the folders they are in.
+pub fn Tree.set_changed(mut t: Tree, files: Vec<(str, FileChange)>) {
+    t.changed = Map.new()
+    for (path, change) in files {
+        let _ = t.changed.insert(path.clone(), change)
+        // A folder with something new or changed in it has changed.
+        let end = path.len()
+        loop {
+            let cut = std.text.rfind(path[0..end.saturating_sub(1)], "/") ?? 0
+            if cut == 0 { break }
+            end = cut
+            let folder = path[0..cut].clone()
+            let clash = change is .Clashes || (try t.changed.get(folder)) is .Ok(.Clashes)
+            let _ = t.changed.insert(folder, if clash { .Clashes } else { .Changed })
+        }
+    }
+}
+
+/// How the file or folder at a full path differs from the last commit.
+pub fn Tree.change_of(t: Tree, path: str) -> Option<FileChange> {
+    if t.changed.len() == 0 { return .None }
+    // In a folder that is new as a whole, everything is.
+    for i in 1..path.len() { if path.byte(i) == '/' && (try t.changed.get(path[0..i + 1])) is .Ok(change) { return .Some(change) } }
+    if (try t.changed.get("$path/")) is .Ok(change) { return .Some(change) }
+    if (try t.changed.get(path)) is .Ok(change) { .Some(change) } else { .None }
+}
+
+priv fn colour_of(change: FileChange, palette: stafr.Palette) -> tui.Color {
+    match change { .New => palette.string, .Changed => palette.type_name, .Clashes => palette.problem }
+}

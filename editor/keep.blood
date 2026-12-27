@@ -12,6 +12,8 @@ pub enum Keep {
     Text { path: str, text: str }
     /// The file at `path` is saved, or its changes were thrown away.
     Gone { path: str }
+    /// The tabs and panes of the folder `root` are now as in `text`.
+    Session { root: str, text: str }
     /// Everything is.
     Nothing
 }
@@ -45,6 +47,7 @@ pub fn serve_keeps(orders: std.sync.Channel<Keep>, folder: str, id: str, gap_ns:
     // The folder is only made once there is something to keep.
     let first = loop {
         let one = orders.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if one is .Session { root, text } { write_session(folder, root, text) }
         if one is .Text { .. } { break one }
     }
     let lock = try { make_private_folder(folder)?; std.sys.Fs.lock_path(std.path.join(folder, id))? } catch {
@@ -76,6 +79,7 @@ priv fn keep_newest(orders: std.sync.Channel<Keep>, move first: Keep, folder: st
                     let file = std.path.join(folder, "${copy_prefix(path)}$id")
                     if written.contains(file) { remove_quietly(file); written.retain { f => f != file } }
                 },
+                .Session { root, text } => write_session(folder, root, text),
                 .Nothing => {
                     waiting.clear()
                     for file in written { remove_quietly(file) }

@@ -1,0 +1,122 @@
+/// Running the tests of a project.
+namespace editor
+
+const F5: str = "\u{1b}[15~"
+const SHIFT_F5: str = "\u{1b}[15;2~"
+
+fn choice(name: str, stop: str, detail: str) -> str {
+    let text = std.json.encode<str>(detail)
+    "{\"name\":${std.json.encode<str>(name)},\"refusal\":\"\",\"observation\":{\"stop\":\"$stop\",\"detail\":$text}}"
+}
+
+/// Output of `blood test` 0.0.23, less what isn't read.
+fn output(choices: Vec<str>, refusals: str, passed: u64) -> str {
+    "{\"route\":\"query-v2\",\"choices\":[${std.text.join(choices, ",")}],\"refusals\":[$refusals],\"passed\":$passed}"
+}
+
+fn put_tests() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w/cu loc")?
+    put("/w/workspace.blood", "")?
+    put("/w/a_tests.blood", "namespace w\n\ntest \"ț (b.blood:7) at c.blood:1\" {\n    assert 1u64 == 2\n}\n\ntest \"lent\" { loop {} }\n")?
+    put("/w/cu loc/x.blood", "\n\n")?
+}
+
+fn at(file: str, line: u64, column: u64) -> Option<Place> { .Some(Place { path: "/w/$file", line, column }) }
+
+test "reads which tests failed, where and why" {
+    provide { std.sys.MemFs } {
+        put_tests()?
+        let odd = "w.ț (b.blood:7) at c.blood:1"
+        let json = output([
+            choice("w.ok", "Complete", ""),
+            choice(odd, "Failed", "blood failure: assert failed in w:$odd#4f25 (a_tests.blood:4)\n1 != 2\n"),
+            choice("w.două", "Failed", "blood trap: bounds_check in w:w.două at cu loc/x.blood:2: index 3 out of bounds for len 0\nbacktrace:\n  #0 w (0x55)\n"),
+            choice("w.lent", "Timeout", "case timed out after 2000 ms"),
+            choice("w.alt", "Crashed", ""),
+            "{\"name\":\"w.nu\",\"refusal\":\"x\",\"observation\":null}",
+        ], "{\"name\":\"w.nu\",\"why\":\"[check] rejected type_mismatch: expected `str` (w.nu) at a_tests.blood:8:30 (expr 1)\\n --> a\"},{\"name\":\"request\",\"why\":\"alta\\n  bună\"}", 1)
+        let .Ran { passed, failures } = read_tests(json, "/w") else { assert false; return }
+        assert passed == 1 && failures == [
+            Failure { place: at("a_tests.blood", 8, 30), message: "type_mismatch: expected `str` (w.nu)" },
+            Failure { message: "request: alta bună" },
+            Failure { place: at("a_tests.blood", 4, 1), message: "$odd: assert failed: 1 != 2" },
+            Failure { place: at("cu loc/x.blood", 2, 1), message: "w.două: bounds_check: index 3 out of bounds for len 0" },
+            Failure { place: at("a_tests.blood", 7, 1), message: "w.lent: case timed out after 2000 ms" },
+            Failure { message: "w.alt: Crashed" },
+        ]
+        assert read_tests(output([], "{\"name\":\"\",\"why\":\"no matching tests\"}", 0), "/w") == .CantRun { why: "there are no tests" }
+        for bad in ["", "{", "{}", "[]", "{\"choices\":[1],\"refusals\":[],\"passed\":0}"] { assert read_tests(bad, "/w") is .CantRun { .. } }
+    }
+}
+
+test "F5 tests the project, and Alt-E lists what failed" {
+    provide { std.sys.MemFs } {
+        put_tests()?
+        let r = open_rig("/w/a_tests.blood")?
+        r.send("x$F5")
+        assert r.app.test_order.take() is .Some(TestOrder { id: 1, root: "/w" })
+        assert shows(r, "Unsaved changes are not tested")
+        r.send(ESC)
+        assert shows(r, "Testing")
+        let fails: Vec<Failure> = [Failure { place: .Some(Place { path: "/w/cu loc/x.blood", line: 2 }), message: "w.două: nu" }, Failure { message: "w.alt: nu" }]
+        // One that was stopped has no say.
+        r.send(SHIFT_F5)
+        assert r.app.test_order.take() is .Some(TestOrder { root: "", .. })
+        let _ = r.app.on_message(.TestsDone { id: 1, tested: .Ran { passed: 1, failures: fails.clone() } })
+        assert r.app.testing.state == ""
+        r.send(SHIFT_F5)
+        assert shows(r, "No tests are running")
+        r.send(F5)
+        let _ = r.app.on_message(.TestsDone { id: 3, tested: .Ran { passed: 1, failures: fails.clone() } })
+        r.send(ESC)
+        assert shows(r, "2 of 3 tests failed, Alt-E: list")
+        r.send(ALT_E)
+        assert r.app.picker.files == ["cu loc/x.blood:2  w.două: nu"] && shows(r, "`blood test` shows more")
+        r.send("\r")
+        assert r.app.file.path == "/w/cu loc/x.blood" && r.app.editor.position() == (2, 1)
+        r.send(F5)
+        let _ = r.app.on_message(.TestsDone { id: 4, tested: .Ran { passed: 1, failures: [] } })
+        r.send(ESC)
+        assert shows(r, "1 test passed")
+        r.send(F5)
+        let _ = r.app.on_message(.TestsDone { id: 5, tested: .CantRun { why: "nu" } })
+        assert r.app.testing.state == "Not tested: nu"
+    }
+}
+
+test "tests run from the tree too, but only in a Blood project" {
+    provide { std.sys.MemFs } {
+        put_tests()?
+        put_tree()?
+        let r = folder_rig("/w")?
+        r.send(F5)
+        assert r.app.test_order.take() is .Some(TestOrder { root: "/w", .. })
+        let other = folder_rig("/p")?
+        other.send(F5)
+        assert other.app.test_order is .None && shows(other, "No Blood project here")
+    }
+}
+
+test "runs the command, and stops it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = dir.join(".")?
+        let orders = std.sync.Channel.unbounded<TestOrder>()
+        let got = std.sync.Channel.unbounded<Msg>()
+        let done = scope {
+            let one = fork { serve_tests(orders, ["sh", "-c", "[ -e go ] && echo '{\"choices\":[],\"refusals\":[],\"passed\":3}' || sleep 60"]) { move msg => let _ = got.send(move msg) } }
+            let _ = orders.send(TestOrder { id: 1, root: root.clone() })
+            let _ = orders.send(TestOrder { id: 2, root: "" })
+            let _made = try { std.sys.Fs.write(std.path.join(root, "go"), [])?; true } catch { std.sys.IoError { .. } => false }
+            let _ = orders.send(TestOrder { id: 3, root: root.clone() })
+            let first = got.recv() catch { std.sync.ChannelClosed { .. } => Msg.NotKept { why: "" } }
+            std.sync.Channel.close(orders)
+            std.tasks.Task.join_ok(move one)
+            first
+        }
+        assert done is .TestsDone { id: 3, tested: .Ran { passed: 3, .. } }
+        let _ = std.sync.Channel.into_vec(move orders)
+        let _ = std.sync.Channel.into_vec(move got)
+    }
+}

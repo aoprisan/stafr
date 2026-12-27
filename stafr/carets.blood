@@ -1,0 +1,343 @@
+/// Several carets, each with its own selection. The one in the input is the main one, which the view
+/// follows. The others only stand in the text, and every edit happens at all of them as one step.
+namespace stafr
+
+/// How many there can be, because each key works on all of them.
+pub const MOST_CARETS: u64 = 10_000
+
+/// A caret at byte `at`, with the text selected from `from` to there.
+@derive(std.Eq, std.Show, Copy)
+priv struct Caret { from: u64, at: u64 }
+
+priv fn left_of(c: Caret) -> u64 { std.num.min<u64>(c.from, c.at) }
+priv fn right_of(c: Caret) -> u64 { std.num.max<u64>(c.from, c.at) }
+
+/// How many carets there are.
+pub fn Editor.caret_count<H: Highlighter>(e: Editor<H>) -> u64 { e.more.len() + 1 }
+
+/// Leaves only the main caret. Returns false if it was alone.
+pub fn Editor.drop_carets<H: Highlighter>(mut e: Editor<H>) -> bool {
+    if e.more.len() == 0 { return false }
+    e.more.clear()
+    true
+}
+
+/// What each caret has selected, in the order of the text.
+pub fn Editor.selections<H: Highlighter>(e: Editor<H>) -> Vec<Range> {
+    [Range { start: left_of(c), end: right_of(c) } for c in all_carets(e).0 if c.from != c.at]
+}
+
+/// The selected texts, each in a line of its own if there are several.
+pub fn Editor.selected_texts<H: Highlighter>(e: Editor<H>) -> str {
+    let out = ""
+    for s in e.selections() {
+        if out != "" { out.push("\n") }
+        out.push(e.text[s.start..s.end])
+    }
+    out
+}
+
+priv fn main_caret<H: Highlighter>(e: Editor<H>) -> Caret { Caret { from: e.anchor ?? e.caret(), at: e.caret() } }
+
+/// All carets in the order of the text, and which one is the main one.
+priv fn all_carets<H: Highlighter>(e: Editor<H>) -> (Vec<Caret>, u64) {
+    let main = main_caret(e)
+    let out: Vec<Caret> = []
+    let place: Option<u64> = .None
+    for c in e.more {
+        if place is .None && left_of(main) <= left_of(c) { place = .Some(out.len()); out.push(main) }
+        out.push(c)
+    }
+    if place is .Some(i) { return (out, i) }
+    out.push(main)
+    (out, out.len() - 1)
+}
+
+/// Puts the carets at `list`, which is in order. Those that touch become one.
+priv fn put_carets<H: Highlighter>(mut e: Editor<H>, list: Vec<Caret>, main: u64) {
+    let out: Vec<Caret> = []
+    let chosen = 0u64
+    for i in 0..list.len() {
+        let c = Caret { from: whole_at(e.text, list[i].from), at: whole_at(e.text, list[i].at) }
+        let n = out.len()
+        let last = if n > 0 { out[n - 1] } else { Caret { from: 0, at: 0 } }
+        let alone = c.from == c.at || last.from == last.at
+        if n > 0 && (left_of(c) < right_of(last) || (left_of(c) == right_of(last) && alone)) {
+            let (start, end) = (left_of(last), std.num.max<u64>(right_of(last), right_of(c)))
+            // The direction of the one that is longer.
+            let forward = if last.from == last.at { c.at >= c.from } else { last.at >= last.from }
+            out[n - 1] = if forward { Caret { from: start, at: end } } else { Caret { from: end, at: start } }
+        } else {
+            out.push(c)
+        }
+        if i == main { chosen = out.len() - 1 }
+    }
+    let c = out[chosen]
+    let _ = out.try_remove(chosen)
+    let whole = e.whole
+    e.goto(c.at)
+    if c.from != c.at { e.anchor = .Some(c.from) }
+    e.more = move out
+    e.whole = whole
+}
+
+/// `at`, or the end of the character that it is inside. Typing before an accent can make one of two.
+priv fn whole_at(text: str, at: u64) -> u64 {
+    if at == 0 || at >= text.len() { return at }
+    let start = std.text.prev_grapheme(text, at + std.text.decode_char(text, at).len)
+    if start < at { std.text.next_grapheme(text, start) } else { at }
+}
+
+/// Adds a caret, which becomes the main one.
+priv fn add_caret<H: Highlighter>(mut e: Editor<H>, new: Caret) -> bool {
+    if e.caret_count() >= MOST_CARETS { return false }
+    let (list, _) = all_carets(e)
+    let at = 0u64
+    while at < list.len() && left_of(list[at]) <= left_of(new) { at += 1 }
+    list.insert(at, new) ?? ()
+    put_carets(mut e, list, at)
+    true
+}
+
+/// Selects the word at the caret, or if something is selected, the next place with the same text too, with
+/// a caret of its own. If it began with a word, only whole words count. Case does as well. Returns false if
+/// there is no other place.
+pub fn Editor.add_next<H: Highlighter>(mut e: Editor<H>) -> bool {
+    if e.selection() is .None { return select_words(mut e) }
+    let (list, main) = all_carets(e)
+    let c = list[main]
+    let same: view str = e.text[left_of(c)..right_of(c)]
+    let from = right_of(c)
+    let wrapped = false
+    loop {
+        let found = std.text.find_from(e.text, same, from) ?? {
+            if wrapped { return false }
+            wrapped = true
+            from = 0
+            continue
+        }
+        if wrapped && found >= left_of(c) { return false }
+        let end = found + same.len()
+        let taken = false
+        for one in list { if left_of(one) < end && right_of(one) > found { taken = true } }
+        if !taken && (!e.whole || is_whole(e.text, found, end)) { return add_caret(mut e, Caret { from: found, at: end }) }
+        from = std.num.max<u64>(end, from + 1)
+        while !e.text.is_char_boundary(from) { from += 1 }
+    }
+}
+
+/// Selects every place with the selected text, or with the word at the caret. Returns how many there are.
+pub fn Editor.add_all<H: Highlighter>(mut e: Editor<H>) -> u64 {
+    if e.selection() is .None && !select_words(mut e) { return 0 }
+    let c = main_caret(e)
+    let same: view str = e.text[left_of(c)..right_of(c)]
+    let out: Vec<Caret> = []
+    let main = 0u64
+    let from = 0u64
+    while out.len() < MOST_CARETS {
+        let found = std.text.find_from(e.text, same, from) ?? break
+        from = found + same.len()
+        if e.whole && !is_whole(e.text, found, from) && found != left_of(c) { continue }
+        if found <= left_of(c) { main = out.len() }
+        out.push(Caret { from: found, at: from })
+    }
+    put_carets(mut e, out, main)
+    e.caret_count()
+}
+
+/// Selects the word at each caret that has nothing selected. Returns false if the main one is at none.
+priv fn select_words<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let (list, main) = all_carets(e)
+    let good = false
+    for i in 0..list.len() {
+        if list[i].from != list[i].at { continue }
+        let word = word_around(e, list[i].at)
+        // Right after a word counts as at it.
+        if (word.start == word.end || !starts_word(e.text, word.start)) && list[i].at > 0 { word = word_around(e, before(e, list[i].at)) }
+        if word.start == word.end || !starts_word(e.text, word.start) || row_of(e.starts, word.start) != row_of(e.starts, list[i].at) { continue }
+        list[i] = Caret { from: word.start, at: word.end }
+        if i == main { good = true }
+    }
+    if good { put_carets(mut e, list, main); e.whole = true }
+    good
+}
+
+priv fn starts_word(text: str, at: u64) -> bool { at < text.len() && in_word(std.text.decode_char(text, at).c) }
+
+priv fn is_whole(text: str, from: u64, to: u64) -> bool {
+    if starts_word(text, to) { return false }
+    let at = from
+    while at > 0 {
+        at -= 1
+        if text.is_char_boundary(at) { return !starts_word(text, at) }
+    }
+    true
+}
+
+/// Adds a caret in the line above the first one, or below the last, in the same column as far as the line
+/// goes. Returns false if there is no such line.
+pub fn Editor.add_row<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
+    let (list, _) = all_carets(e)
+    let c = if down { list[list.len() - 1] } else { list[0] }
+    let row = row_of(e.starts, c.at)
+    let .Some(to) = (if down { row_below(e.folds, row, e.starts.len()) } else { row_above(e.folds, row) }) else { return false }
+    let at = byte_at_cell(e.text, e.starts[to], caret_end(e, to), cells_between(e.text, e.starts[row], c.at, e.method), e.method)
+    add_caret(mut e, Caret { from: at, at })
+}
+
+/// Moves every caret as `key` moves one.
+priv fn move_carets<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
+    let (list, main) = all_carets(e)
+    for c in mut list {
+        e.goto(c.at)
+        if c.from != c.at { e.anchor = .Some(c.from) }
+        e.move_key(key)
+        let now = main_caret(e)
+        c.from = now.from
+        c.at = now.at
+    }
+    // Hidden lines may have sent one past another.
+    let kept = list[main]
+    list.sort_by { a, b => left_of(a).cmp(left_of(b)) }
+    let place = 0u64
+    for i in 0..list.len() { if list[i] == kept { place = i } }
+    put_carets(mut e, list, place)
+}
+
+/// The start of the character before byte `at`, or of the line break.
+priv fn before<H: Highlighter>(e: Editor<H>, at: u64) -> u64 {
+    let row = row_of(e.starts, at)
+    if at == e.starts[row] { return if row == 0 { 0 } else { caret_end(e, row - 1) } }
+    let last = e.starts[row]
+    loop {
+        let next = std.text.cluster_bounded(e.text, last, at).end
+        if next >= at { return last }
+        last = next
+    }
+}
+
+/// The end of the character at byte `at`, or of the line break.
+priv fn after<H: Highlighter>(e: Editor<H>, at: u64) -> u64 {
+    let row = row_of(e.starts, at)
+    if at >= caret_end(e, row) { return after_row(e, row) }
+    std.text.cluster_bounded(e.text, at, line_end(e.text, e.starts, row)).end
+}
+
+/// The start of the word before byte `at`, with any spaces and line breaks after it, as `tui` has it.
+priv fn word_before(text: str, at: u64) -> u64 {
+    let out = at
+    let sort: Option<u64> = .None
+    while out > 0 {
+        let last = std.text.prev_grapheme(text, out)
+        let c = std.text.decode_char(text, last).c
+        let now: u64 = if std.text.is_whitespace(c) { 1 } else if c == '_' || std.text.is_alphanumeric(c) { 0 } else { 2 }
+        if sort is .Some(s) && s != now { break }
+        // Spaces are only passed first.
+        if now != 1 { sort = .Some(now) }
+        out = last
+    }
+    out
+}
+
+/// Makes the edit of `key` at every caret, as one undo step. Returns false if it isn't one.
+priv fn edit_carets<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) -> bool {
+    let (list, _) = all_carets(e)
+    let texts: Vec<str> = []
+    let typing: Typing = .Other
+    let ctrl = key.mods == terminal.MOD_CTRL
+    if key.code == terminal.KEY_ENTER && (key.mods & terminal.MOD_CTRL) == 0 {
+        texts = [line_break(e, left_of(c)) for c in list]
+    } else if key.code == terminal.KEY_TAB && key.mods == terminal.MOD_SHIFT {
+        e.unindent()
+        return true
+    } else if key.code == terminal.KEY_TAB && key.mods == 0 {
+        for c in list { if std.text.contains(e.text[left_of(c)..right_of(c)], "\n") { e.indent(); return true } }
+        texts = ["    " for _c in list]
+    } else if types_text(key) {
+        typing = .Typed { space: key.code == ' ' }
+        for i in 0..list.len() {
+            texts.push(std.text.from_scalar(key.code))
+            if key.code == '}' && list[i].from == list[i].at && e.closes_block_at(list[i].at) { list[i].from -= TAB_WIDTH }
+        }
+    } else {
+        let word = ctrl && key.code == 'w'
+        let back = (key.code == terminal.KEY_BACKSPACE && key.mods == 0) || word || (ctrl && key.code == 'u')
+        if !back && !(key.code == terminal.KEY_DELETE && key.mods == 0) && !(ctrl && key.code == 'k') { return false }
+        if key.code == terminal.KEY_BACKSPACE { typing = .Erased { space: e.caret() > 0 && e.text.byte(e.caret() - 1) == ' ' } }
+        for i in 0..list.len() {
+            texts.push("")
+            let at = list[i].at
+            if list[i].from != at { continue }
+            let row = row_of(e.starts, at)
+            list[i].from = if word { word_before(e.text, at) } else if ctrl && key.code == 'u' { e.starts[row] } else if back { before(e, at) } else if ctrl && at < caret_end(e, row) { caret_end(e, row) } else { after(e, at) }
+        }
+    }
+    write_at(mut e, list, texts, typing)
+    true
+}
+
+/// Puts one of `texts` in place of what each of `list` has selected.
+priv fn write_at<H: Highlighter>(mut e: Editor<H>, list: Vec<Caret>, texts: Vec<str>, typing: Typing) {
+    let was = carets_now(e)
+    let (_, main) = all_carets(e)
+    let patches: Vec<Patch> = []
+    let places: Vec<Caret> = []
+    // Deleting words may reach into the one before.
+    let done = 0u64
+    let added = 0u64
+    let removed = 0u64
+    for i in 0..list.len() {
+        let (start, end) = (std.num.max<u64>(left_of(list[i]), done), std.num.max<u64>(right_of(list[i]), done))
+        done = end
+        added += texts[i].len()
+        let at = start + added - removed
+        removed += end - start
+        places.push(Caret { from: at, at })
+        if end > start || texts[i] != "" { patches.push(Patch { at: start, deleted: end - start, text: texts[i].clone() }) }
+    }
+    if patches.len() == 0 { return }
+    let spots = e.spots.clone()
+    write_patches(mut e, patches, typing)
+    // Each problem only follows what happened around it.
+    for k in 0..patches.len() {
+        let p: view Patch = patches[patches.len() - 1 - k]
+        follow_change(mut spots, Change { at: p.at, deleted: p.deleted, inserted: p.text.len() })
+    }
+    e.spots = move spots
+    put_carets(mut e, places, main)
+    note_carets(mut e, was, typing)
+}
+
+/// The carets, if there are several, for undo.
+priv fn carets_now<H: Highlighter>(e: Editor<H>) -> Carets {
+    if e.more.len() == 0 { return Carets {} }
+    let (list, main) = all_carets(e)
+    Carets { list, main }
+}
+
+/// Notes for the last undo step where the carets were before it, and are now.
+priv fn note_carets<H: Highlighter>(mut e: Editor<H>, was: Carets, typing: Typing) {
+    // Placing the carets isn't moving them.
+    e.steps.last = typing
+    let now = carets_now(e)
+    let n = e.steps.undo.len()
+    if n == 0 { return }
+    if e.steps.undo[n - 1].before is .None { e.steps.undo[n - 1].before = .Some(was.clone()) }
+    e.steps.undo[n - 1].after = now
+}
+
+/// Puts `text` in place of the `back` bytes before each caret, where they are the same as before the main
+/// one, as one undo step. It is for finishing a word.
+pub fn Editor.replace_back<H: Highlighter>(mut e: Editor<H>, back: u64, text: str) {
+    let (list, _) = all_carets(e)
+    let at = e.caret()
+    if back > at || !e.text.is_char_boundary(at - back) { return }
+    let old = e.text[at - back..at].clone()
+    let texts: Vec<str> = []
+    for c in mut list {
+        let same = c.at >= back && e.text[0..c.at].ends_with(old)
+        texts.push(if same { text.clone() } else { "" })
+        c.from = if same { c.at - back } else { c.at }
+    }
+    write_at(mut e, list, texts, .Other)
+}

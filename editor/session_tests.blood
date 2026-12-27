@@ -1,0 +1,127 @@
+/// Tabs that come back, and the list of errors.
+namespace editor
+
+const ALT_E: str = "\u{1b}e"
+
+/// The orders that a running program would have given, and what it says when it quits.
+fn end(mut r: Rig, crash: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let orders = r.app.to_keep()
+    if !crash {
+        orders.push(.Nothing)
+        if r.app.session_order() is .Some(o) { orders.push(o.clone()) }
+    }
+    keep_all(move orders, if crash { "7" } else { "8" })
+}
+
+fn come_back(folder: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = folder_rig(folder)?
+    r.app.keep_in = "/state/stafr"
+    r.app.reopen_session()
+    r.draw()
+    r
+}
+
+test "a folder opens with the tabs and panes of the last time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_tree()?
+        put("/p/b.blood", "fn a\nfn ț🛒\n")?
+        let r = come_back("/p")?
+        assert r.app.file.is_none() && r.app.tree.focused
+        r.send("$CTRL_O/p/b.blood\r$CTRL_O/p/a/x 🛒.md\r$CTRL_O/p/A.md\r")
+        r.send("$ALT_1$DOWN\u{1b}[C\u{1b}[C$SPLIT")
+        r.send("$CTRL_O/p/a-b/y\r$ALT_1$CTRL_B")
+        end(mut r, false)
+        let next = come_back("/p")?
+        assert next.app.panes.len() == 2 && next.app.pane == 1 && next.app.file.path == "/p/b.blood"
+        assert next.app.editor.position() == (2, 3) && !next.app.tree.shown && !next.app.tree.focused
+        assert next.app.panes[0].docs.len() == 3 && next.app.panes[1].docs.len() == 2 && next.app.panes[0].at == 0
+        assert next.app.prompt is .None && next.app.question is .None && panes_ok(next.app)
+        // The current folder is another one, which has its own.
+        assert come_back("/p/a")?.app.file.is_none()
+        // Files that are gone stay away, and so does a pane without any.
+        for f in ["/p/b.blood", "/p/A.md", "/p/a/x 🛒.md"] { std.sys.Fs.remove(f)? }
+        let left = come_back("/p")?
+        assert left.app.panes.len() == 1 && left.app.file.path == "/p/a-b/y" && left.app.panes[0].docs.len() == 1
+        std.sys.Fs.remove("/p/a-b/y")?
+        assert come_back("/p")?.app.file.is_none()
+        // Closing all of them is remembered too.
+        left.send(CTRL_W)
+        end(mut left, false)
+        put("/p/a-b/y", "")?
+        assert come_back("/p")?.app.file.is_none()
+    }
+}
+
+test "after a crash the tabs come back, and each asks about its unsaved text once it shows" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_tree()?
+        let r = come_back("/p")?
+        r.send("$CTRL_O/p/A.md\rx")
+        end(mut r, true)
+        r.send("$CTRL_O/p/b.blood\ry")
+        end(mut r, true)
+        // Typing alone says nothing new about the tabs.
+        r.send("y")
+        assert r.app.to_keep().len() == 1
+        let next = come_back("/p")?
+        assert next.app.file.path == "/p/b.blood" && next.app.question is .Restore
+        next.send("y")
+        assert next.app.editor.text() == "yț"
+        next.send(ALT_1)
+        assert next.app.file.path == "/p/A.md" && next.app.question is .Restore
+        next.send(ESC)
+        next.send("$ALT_2$ALT_1")
+        assert next.app.question is .None && next.app.editor.text() == "ț"
+    }
+}
+
+test "a damaged list of tabs does no harm" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_tree()?
+        let file = session_file("/state/stafr", "/p")
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? "")?
+        for text in ["", "{", "{\"root\":\"/p\",\"panes\":[],\"pane\":9,\"tree\":true,\"tree_wide\":99999999}",
+            "{\"root\":\"/p\",\"panes\":[{\"tabs\":[{\"path\":\"/p/A.md\",\"line\":0,\"column\":99}],\"at\":7,\"below\":true,\"wide\":0,\"tall\":18446744073709551615}],\"pane\":9,\"tree\":true,\"tree_wide\":99999999}",
+            "{\"root\":\"/other\",\"panes\":[{\"tabs\":[{\"path\":\"/p/A.md\",\"line\":1,\"column\":1}],\"at\":0,\"below\":false,\"wide\":1,\"tall\":1}],\"pane\":0,\"tree\":true,\"tree_wide\":0}"] {
+            put(file, text)?
+            let r = come_back("/p")?
+            assert panes_ok(r.app)
+            r.send("$CTRL_B$SPLIT$F6")
+        }
+    }
+}
+
+test "a file on its own neither has nor changes the tabs of its folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put_tree()?
+        let r = open_rig("/p/A.md")?
+        r.app.keep_in = "/state/stafr"
+        assert r.app.session_order() is .None && r.app.to_keep().len() == 0
+        r.send(CTRL_W)
+        assert r.app.to_keep().len() == 0
+    }
+}
+
+test "lists all errors, at the places where they are now" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("a\nț bad\n")?
+        put("/w/b.blood", "unu\ndoi\n")?
+        r.send(ALT_E)
+        assert shows(r, "Still checking")
+        r.finish(1, .Checked { found: [("b.blood", problem(2, 2, "doi 🛒")), ("a.blood", problem(2, 3, "bad")), ("b.blood", problem(1, 1, "unu"))], unplaced: 2 })
+        r.send("\r$ALT_E")
+        assert r.app.prompt is .Places && shows(r, "2 more without a place")
+        assert r.app.picker.files == ["b.blood:2:2  doi 🛒", "b.blood:1:1  unu", "a.blood:3:3  bad"]
+        r.send("bad\r")
+        assert r.app.file.path == "/w/a.blood" && r.app.editor.position() == (3, 3)
+        r.send("$ALT_E\r")
+        assert r.app.file.path == "/w/b.blood" && r.app.editor.position() == (2, 2)
+        r.finish(2, .Failed { why: "nu" })
+        r.send(ALT_E)
+        assert shows(r, "Check failed: nu") && r.app.prompt is .None
+        r.app.checking = "/w"
+        r.finish(2, .Checked { found: [], unplaced: 0 })
+        r.send(ALT_E)
+        assert shows(r, "No errors") && r.app.prompt is .None
+    }
+}

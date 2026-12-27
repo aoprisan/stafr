@@ -1,0 +1,65 @@
+/// Signs next to the line numbers for lines that differ from an older version of the text.
+namespace stafr
+
+/// How a line differs. Deleted lines have none of their own, so the one before them stands for them, or
+/// the one after for those at the start.
+@derive(std.Eq, std.Show, Copy)
+pub enum LineChange { Added, Changed, DeletedBelow, DeletedAbove }
+
+/// What is different about a line, which counts from 1.
+@derive(std.Eq, std.Show, Copy)
+pub struct ChangedLine { pub line: u64, pub change: LineChange }
+
+/// Replaces the signs. They must be in order, and are about `text`, which may be older than the editor's
+/// text: they are moved past what changed since.
+pub fn Editor.set_changes<H: Highlighter>(mut e: Editor<H>, text: str, changes: Vec<ChangedLine>) {
+    e.signs = changes.clone()
+    if text == e.text { return }
+    let starts: Vec<u64> = []
+    index_lines(text, mut starts)
+    follow_signs(mut e.signs, text, starts, e.text, change_between(text, e.text))
+}
+
+/// The signs where they are now.
+pub fn Editor.changes<H: Highlighter>(e: Editor<H>) -> Vec<ChangedLine> { e.signs.clone() }
+
+/// Keeps the signs on their lines after an edit `c` of `old`, whose lines start at `starts`, into `new`.
+priv fn follow_signs(mut signs: Vec<ChangedLine>, old: str, starts: Vec<u64>, new: str, c: Change) {
+    if signs.len() == 0 { return }
+    let removed = line_breaks(old[c.at..c.at + c.deleted])
+    let added = line_breaks(new[c.at..c.at + c.inserted])
+    if removed == added { return }
+    // With whole lines put in before it, the line at the change moves as well.
+    let first = row_of(starts, c.at) + 1
+    let stays = if c.at == starts[first - 1] && c.deleted == 0 { first - 1 } else { first }
+    let last = first + removed
+    signs.retain { s => s.line <= stays || s.line > last || removed == 0 }
+    for s in mut signs { if s.line > stays { s.line = s.line + added - removed } }
+}
+
+/// What to show for each drawn row.
+priv fn signs_shown<H: Highlighter>(e: Editor<H>) -> Vec<Option<LineChange>> {
+    let out: Vec<Option<LineChange>> = []
+    let low = 0u64
+    let high = e.signs.len()
+    let top = e.rows[0] + 1
+    while low < high {
+        let mid = low + (high - low) / 2
+        if e.signs[mid].line < top { low = mid + 1 } else { high = mid }
+    }
+    for r in e.rows {
+        while low < e.signs.len() && e.signs[low].line < r + 1 { low += 1 }
+        out.push(if low < e.signs.len() && e.signs[low].line == r + 1 { .Some(e.signs[low].change) } else { .None })
+    }
+    out
+}
+
+priv fn sign_of(change: Option<LineChange>, palette: Palette) -> (str, tui.Color) {
+    match change {
+        .None => (" ", tui.Color.default()),
+        .Some(.Added) => ("▎", palette.string),
+        .Some(.Changed) => ("▎", palette.type_name),
+        .Some(.DeletedBelow) => ("▁", palette.problem),
+        .Some(.DeletedAbove) => ("▔", palette.problem),
+    }
+}

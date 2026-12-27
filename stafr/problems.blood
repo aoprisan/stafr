@@ -154,3 +154,13 @@ pub fn Editor.previous_problem<H: Highlighter>(mut e: Editor<H>) -> bool {
     e.goto(to)
     true
 }
+
+/// The problems where they are now, in order. The text may have changed since they were set.
+pub fn Editor.problems<H: Highlighter>(e: Editor<H>) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for s in e.spots {
+        let row = row_of(e.starts, s.start)
+        out.push(Problem { line: row + 1, column: std.text.char_count(e.text[e.starts[row]..s.start]) + 1, message: s.message.clone() })
+    }
+    out
+}

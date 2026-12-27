@@ -11,10 +11,16 @@ priv enum Typing {
     Erased { space: bool }
 }
 
-/// How many of `tui`'s steps make up each of ours, oldest first.
+/// Several carets, or none for a single one.
+priv struct Carets { list: Vec<Caret> = [], main: u64 = 0 }
+
+/// One of our undo steps: how many of `tui`'s it is, and where several carets were before and after.
+priv struct Step { count: u32, before: Option<Carets> = .None, after: Carets = Carets {} }
+
+/// Our steps, oldest first.
 priv struct Steps {
-    undo: Vec<u32> = []
-    redo: Vec<u32> = []
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
     last: Typing = .Other
 }
 
@@ -29,17 +35,17 @@ priv fn note_edit(mut s: Steps, now: Typing) {
     }
     s.last = now
     let n = s.undo.len()
-    if joins && n > 0 { s.undo[n - 1] += 1; return }
+    if joins && n > 0 { s.undo[n - 1].count += 1; return }
     // `tui` has forgotten all but the last `UNDO_EDITS`.
     if n >= 2 * UNDO_EDITS { s.undo = s.undo[UNDO_EDITS..n].to_vec() }
-    s.undo.push(1)
+    s.undo.push(Step { count: 1 })
 }
 
 /// Undoes or redoes one of our steps.
 priv fn step_history<H: Highlighter>(mut e: Editor<H>, redo: bool) {
-    let count = if redo { e.steps.redo.pop() ?? 0 } else { e.steps.undo.pop() ?? 0 }
+    let step = if redo { e.steps.redo.pop() ?? return } else { e.steps.undo.pop() ?? return }
     let done = 0u32
-    while done < count {
+    while done < step.count {
         let before = e.input.rev()
         let _ = e.input.handle_key(tui.KeyEvent { code: if redo { 'y' } else { 'z' }, mods: terminal.MOD_CTRL })
         if e.input.rev() == before { break }
@@ -47,6 +53,9 @@ priv fn step_history<H: Highlighter>(mut e: Editor<H>, redo: bool) {
     }
     e.steps.last = .Other
     if done == 0 { return }
-    if redo { e.steps.undo.push(done) } else { e.steps.redo.push(done) }
     refresh(mut e, true)
+    let carets = if redo { step.after.clone() } else { step.before.clone() ?? Carets {} }
+    if carets.list.len() > 1 { put_carets(mut e, carets.list, carets.main) }
+    step.count = done
+    if redo { e.steps.undo.push(move step) } else { e.steps.redo.push(move step) }
 }

@@ -596,7 +596,7 @@ test "moves and duplicates lines from the keyboard" {
         let r = open_rig("/a")?
         r.send("\u{1b}[1;3B")
         assert r.app.editor.text() == "🛒\nț"
-        r.send("\u{4}")
+        r.send("\u{1b}[1;4B")
         assert r.app.editor.text() == "🛒\nț\nț" && shows(r, "Ln 3")
     }
 }
@@ -764,7 +764,7 @@ test "opens a folder and a file in it" {
         put_project()?
         let r = folder_rig("/p/")?
         assert r.term.row(0) == " p" && r.term.row(1) == " ▸ gol" && r.term.row(2) == " ▸ src" && r.term.row(3) == "   workspace.blood"
-        assert r.term.row(4) == "" && shows(r, "type to find") && shows(r, "Ctrl-O: other path")
+        assert r.term.row(4) == "" && shows(r, "type to find") && shows(r, "Ctrl-N: new")
         // There is nothing to save, close or type into.
         r.send("$CTRL_S$ESC")
         assert !r.quit && r.app.tree.focused && !r.app.modified() && shows(r, "Ctrl-Q quits")

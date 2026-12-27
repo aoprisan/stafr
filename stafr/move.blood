@@ -5,6 +5,7 @@ namespace stafr
 /// The caret, the selection, any problems and what is hidden go along. Lines hidden under the
 /// other line are passed too. Returns false at the end of the text.
 pub fn Editor.move_lines<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
+    let _ = e.drop_carets()
     let (first, last) = chosen_rows(e)
     if if down { last + 1 >= e.starts.len() } else { first == 0 } { return false }
     // The upper and the lower part, with one line break between them.

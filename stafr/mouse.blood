@@ -125,6 +125,7 @@ pub fn Editor.look_like<H: Highlighter>(mut e: Editor<H>, other: Editor<H>) {
     e.goto(other.caret())
     e.folds = other.folds.clone()
     e.spots = other.spots.clone()
+    e.signs = other.signs.clone()
     e.top = other.top
     e.left = other.left
     e.away = other.away

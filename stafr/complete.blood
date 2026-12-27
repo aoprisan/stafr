@@ -21,6 +21,7 @@ priv struct Offer {
 /// takes back the whole thing. Gives the number of the word, 0 for what was typed, and how many
 /// there are, or nothing if there are none.
 pub fn Editor.complete<H: Highlighter>(mut e: Editor<H>) -> Option<(u64, u64)> {
+    let _ = e.drop_carets()
     let offer = if e.offer.take() is .Some(old) && old.rev == e.input.rev() && old.caret == e.caret() && e.selection() is .None {
         // Only one try stays in the undo history.
         if old.tried > 0 && old.tried <= old.ends.len() { step_history(mut e, false) }

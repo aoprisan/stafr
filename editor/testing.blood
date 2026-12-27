@@ -1,0 +1,197 @@
+/// Runs `blood test`, away from the thread that draws and reads keys, and shows what failed.
+namespace editor
+
+pub const TEST: [str; 3] = ["blood", "--json", "test"]
+
+const STOP_HINT: str = "Shift-F5: stop"
+
+/// Tests to run, in the project at `root`. Without one, a running test stops.
+pub struct TestOrder { pub id: u64, pub root: str }
+
+/// What failed: a place, where one is known, and a message in one line.
+@derive(std.Eq, std.Show)
+pub struct Failure { pub place: Option<Place> = .None, pub message: str }
+
+@derive(std.Eq, std.Show)
+pub enum Tested {
+    Ran { passed: u64, failures: Vec<Failure> }
+    CantRun { why: str }
+}
+
+/// The newest run of the tests.
+pub struct Testing {
+    priv last: u64 = 0
+    priv running: bool = false
+    priv root: str = ""
+    /// How it stands, for the status bar.
+    pub state: str = ""
+    pub failures: Vec<Failure> = []
+}
+
+/// Serves orders until the channel closes. A newer one, or closing the channel, kills a running test.
+pub fn serve_tests(orders: std.sync.Channel<TestOrder>, command: [str], report: |move Msg| -> ()) needs { std.sys.Fs, std.sys.Process } {
+    loop {
+        let order = try { orders.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        while orders.len() > 0 { if orders.try_recv() is .Ok(newer) { order = newer } }
+        if order.root == "" { continue }
+        let output = try {
+            run_command(command, order.root) { orders.is_closed() || orders.len() > 0 }?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                report(.TestsDone { id: order.id, tested: .CantRun { why: "can't run ${command[0]}: ${kind.message()}" } })
+                continue
+            },
+        }
+        if output is .Some((json, _)) { report(.TestsDone { id: order.id, tested: read_tests(json, order.root) }) }
+    }
+}
+
+/// Reads the JSON of `blood test`.
+priv fn read_tests(json: [u8], root: str) -> Tested needs { std.sys.Fs } {
+    try {
+        let all = std.json.Cursor.new(json)
+        let failures: Vec<Failure> = []
+        let refusals = all.field("refusals")?
+        while refusals.next_elem()? is .Some(item) {
+            let name = item.field("name")?.as_str()?
+            let why = item.field("why")?.as_str()?
+            if name == "" && why == "no matching tests" { return .CantRun { why: "there are no tests" } }
+            failures.push(read_refusal(name, why, root))
+        }
+        let passed = all.field("passed")?.as_u64()?
+        let choices = all.field("choices")?
+        let files: Option<Vec<str>> = .None
+        while choices.next_elem()? is .Some(item) {
+            let .Some(seen) = item.opt_field("observation")? else { continue }
+            let stop = seen.field("stop")?.as_str()?
+            if stop == "Complete" || stop == "Skipped" { continue }
+            let name = item.field("name")?.as_str()?
+            let detail = seen.field("detail")?.as_str()?
+            let place = failed_at(detail, root)
+            if place is .None {
+                // A test that took too long names no place.
+                if files is .None { files = .Some([f.clone() for f in list_files(root).files if f.ends_with(".blood")]) }
+                if files is .Some(some) { place = find_test(name, some, root) }
+            }
+            failures.push(Failure { place, message: "$name: ${short_detail(detail, stop)}" })
+        }
+        .Ran { passed, failures: move failures }
+    } catch {
+        std.json.Bad { .. } => .CantRun { why: "blood test gave unexpected output" },
+    }
+}
+
+/// Code that doesn't compile, so that its tests can't run.
+priv fn read_refusal(name: str, why: str, root: str) -> Failure {
+    if read_diagnostic(why) is .Some((file, problem)) {
+        return Failure { place: .Some(Place { path: std.path.join(root, file), line: problem.line, column: problem.column }), message: problem.message.clone() }
+    }
+    Failure { message: "$name: ${one_line(why)}" }
+}
+
+/// The place in what a failed test said, as in `at FILE:LINE:` or `(FILE:LINE)`. Its own name may have
+/// something like that too, so the file must be there.
+priv fn failed_at(detail: str, root: str) -> Option<Place> needs { std.sys.Fs } {
+    let line: view str = detail[0..std.text.find(detail, "\n") ?? detail.len()]
+    let mark = ".blood:"
+    let from = 0u64
+    while from < line.len() {
+        let end = from + (std.text.find(line[from..line.len()], mark) ?? break) + mark.len()
+        from = end
+        let digits = end
+        while digits < line.len() && line.byte(digits) >= '0' && line.byte(digits) <= '9' { digits += 1 }
+        let number = std.text.parse_u64(line[end..digits]) ?? continue
+        let before: view str = line[0..end - 1]
+        for intro in [" (", " at "] {
+            let start = (std.text.rfind(before, intro) ?? continue) + intro.len()
+            let path = std.path.join(root, before[start..before.len()].clone())
+            if std.sys.Fs.exists(path) ?? false { return .Some(Place { path, line: number }) }
+        }
+    }
+    .None
+}
+
+/// Where the test `name` is, which starts with its namespace.
+priv fn find_test(name: str, files: Vec<str>, root: str) -> Option<Place> needs { std.sys.Fs } {
+    for file in files {
+        let path = std.path.join(root, file)
+        let text = std.sys.Fs.read_text(path) ?? continue
+        let number = 0u64
+        for line in text.lines() {
+            number += 1
+            let start = "test \""
+            if !line.starts_with(start) { continue }
+            let end = std.text.rfind(line, "\"") ?? 0
+            if end > start.len() && name.ends_with(".${line[start.len()..end]}") { return .Some(Place { path, line: number }) }
+        }
+    }
+    .None
+}
+
+/// What went wrong, without the place: `assert failed, 1 != 2`.
+priv fn short_detail(detail: str, stop: str) -> str {
+    let lines = detail.split("\n")
+    let first = lines[0].clone()
+    for intro in ["blood failure: ", "blood trap: "] { if first.starts_with(intro) { first = first[intro.len()..first.len()].clone() } }
+    if first == "" { return stop.clone() }
+    let what = first[0..std.text.find(first, " in ") ?? first.len()].clone()
+    let rest = detail[lines[0].len()..std.text.find(detail, "\nbacktrace:") ?? detail.len()].clone()
+    // A trap says more after its place.
+    let more = one_line("${if what == first { "" } else { after_place(first) }} $rest")
+    if more == "" { what } else { "$what: $more" }
+}
+
+priv fn after_place(line: str) -> str {
+    let colon = std.text.rfind(line, ".blood:") ?? return ""
+    let rest = line[colon + 7..line.len()].clone()
+    let next = std.text.find(rest, ": ") ?? return ""
+    rest[next + 2..rest.len()].clone()
+}
+
+/// `text` with every run of white space as one space.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    let gap = false
+    for part in text.split_whitespace() {
+        if gap { out.push(" ") }
+        out.push(part)
+        gap = true
+    }
+    out
+}
+
+/// Runs the tests of the project, as it is on disk.
+priv fn run_tests(mut a: App) needs { std.sys.Fs } {
+    let inside = if a.file.is_none() || a.tree.focused { std.path.join(a.tree.root, "x") } else { a.file.path.clone() }
+    let .Some(r) = request_for(inside, 0) else { a.note = "No Blood project here"; return }
+    a.testing.last += 1
+    a.testing.running = true
+    a.testing.state = "Testing"
+    a.testing.root = r.root.clone()
+    a.testing.failures = []
+    a.test_order = .Some(TestOrder { id: a.testing.last, root: r.root.clone() })
+    a.note = if unsaved_under(a, r.root) is .Some(_) { "Unsaved changes are not tested" } else { STOP_HINT }
+}
+
+priv fn stop_tests(mut a: App) {
+    if !a.testing.running { a.note = "No tests are running"; return }
+    a.testing.last += 1
+    a.testing.running = false
+    a.testing.state = ""
+    a.test_order = .Some(TestOrder { id: a.testing.last, root: "" })
+    a.note = "Stopped"
+}
+
+priv fn on_tested(mut a: App, id: u64, move tested: Tested) {
+    if id != a.testing.last { return }
+    a.testing.running = false
+    if a.note == STOP_HINT { a.note = "" }
+    match move tested {
+        .Ran { passed, failures } => {
+            let failed = failures.len()
+            a.testing.state = if failed == 0 { "${some(passed, "test", "tests")} passed" } else { "$failed of ${some(passed + failed, "test", "tests")} failed, Alt-E: list" }
+            a.testing.failures = move failures
+        },
+        .CantRun { why } => { a.testing.state = "Not tested: $why" },
+    }
+}

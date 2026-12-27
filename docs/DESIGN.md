@@ -246,6 +246,12 @@ Release build, text that is nowhere, from the key to the screen. The first searc
 
 Letters outside ASCII take longer: 0.2 s in `/usr/lib/python3`.
 
+### Replacing
+
+- It asks once, with the number of lines and files, because most files are not open and have no undo.
+- It refuses while the search runs or if the list was cut short: what is replaced is what was shown.
+- Each file is read again just before. An open file changes in its editor as one undo step, and is saved only if it had nothing unsaved.
+
 ## Loading the file again
 
 - When the file changed on disk, the question at saving also offers to load it. Alt-L does the same at any time.
@@ -317,6 +323,41 @@ With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highl
 - Keys that would change the text do nothing while the tree has them, because nobody is looking at the caret.
 - A narrow terminal has no room for both, so there the tree covers the text.
 
+### Making, moving and deleting files
+
+- Nothing is ever overwritten: a name that is taken is refused.
+- Open files go along with a rename, and so do their copies of unsaved text. Deleting closes the tabs of what is gone.
+- Deleting is final, since there is no common trash across systems. So it asks, and says when it takes a whole folder or unsaved changes.
+
+## Opening the last tabs again
+
+- The list of tabs is in the state folder, one file for each project folder. It is written while you work, like the copies of unsaved text, so a crash doesn't lose it.
+- Only a start with a folder uses it. `stafr FILE` is often called by another program, such as Git, and must show that file alone.
+- Files that are gone are left out. Text that wasn't saved is offered when its tab is shown.
+
+## Git
+
+- A thread runs `git status` and `git cat-file` and compares the lines with Blood's `diff` package. It compares with the last commit, not with what is staged.
+- The lines are compared again after each change, but only for the newest text. Git itself runs only when the files may have changed: after a save, a change in the tree, or when the terminal gets the focus back.
+- Both commands only read. `--no-optional-locks` keeps them out of the way of your own `git`, and `core.fsmonitor=false` stops one setting with which a repository can start a program. Filters, such as those of Git LFS, still run as they do for `git status` in a shell, or their files would show as changed.
+- The widget only gets line numbers. It moves the signs along until the next answer.
+
+## Running tests
+
+- F5 runs `blood --json test` in the project's folder on a thread of its own, so checks after a save go on. Shift-F5 or quitting kills it with its process group.
+- It never runs by itself, because tests are programs and can do anything.
+
+## Several carets
+
+- `tui`'s input has one caret. The widget keeps the others in a list and builds each edit as a list of patches, applied as one `replace_range`. So an edit at all carets is one undo step.
+- Moving puts the caret at each place in turn and presses the key there, so all of them move as one does.
+- With one caret, `tui` still does the editing. A property test checks that random keys do the same at two carets as at one.
+- Carets that meet become one. Hiding lines and moving lines go back to one caret, so nothing is typed out of sight.
+- Undo and redo bring back the carets that were there.
+- Ctrl-D on a word finds only whole words with the same case, as in VS Code.
+
+With 100,000 lines (1.5 MB) and 10,000 carets, the most there can be, a key took about 9 ms of processor time.
+
 ## Tabs and panes
 
 - `App` holds the file in use, so nearly all code works on one file as before. The others wait in their panes, and changing the tab swaps them. Swapping moves a few values and copies no text.
@@ -338,4 +379,4 @@ With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highl
 
 - They follow VS Code and Zed. Without the Kitty protocol a terminal can't tell Ctrl-Shift-E from Ctrl-E or Ctrl-Enter from Enter, so the important ones have a second key.
 - Ctrl-W closes a tab, though shells delete a word with it. In the search box and other prompts it still does that, because they have no tab to close.
-- Ctrl-D would add a second caret there. Selecting only one more place would look the same and do something else, so it still copies the line.
+- Many terminals send Ctrl-Shift-L as Ctrl-L, which selects the line, so Alt-A selects all places too.

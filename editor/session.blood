@@ -1,0 +1,96 @@
+/// Tabs and panes as they were when the program last ended in a folder.
+namespace editor
+
+@derive(std.Json)
+priv struct SavedTab { path: str, line: u64, column: u64 }
+
+@derive(std.Json)
+priv struct SavedPane { tabs: Vec<SavedTab>, at: u64, below: bool, wide: u64, tall: u64 }
+
+@derive(std.Json)
+priv struct SavedSession { root: str, panes: Vec<SavedPane>, pane: u64, tree: bool, tree_wide: u64 }
+
+/// The largest share of a pane, against damaged files.
+const MOST_SHARE: u64 = 10_000
+
+/// The file for the folder `root` among the copies in `folder`.
+priv fn session_file(folder: str, root: str) -> str { std.path.join(folder, "folders/${copy_prefix(root)}tabs.json") }
+
+/// What to keep of the tabs and panes. Without `places`, only what is open, to see whether that changed.
+fn App.session_text(a: App, places: bool) -> str {
+    let panes: Vec<SavedPane> = []
+    for p in 0..a.panes.len() {
+        let pane: view Pane = a.panes[p]
+        let tabs: Vec<SavedTab> = []
+        for at in 0..pane.docs.len() {
+            let (line, column) = if !places { (1u64, 1u64) } else if a.in_use(p, at) { a.editor.position() } else { pane.docs[at].editor.position() }
+            tabs.push(SavedTab { path: a.path_of(p, at), line, column })
+        }
+        panes.push(SavedPane { tabs, at: pane.at, below: pane.below, wide: pane.wide, tall: pane.tall })
+    }
+    std.json.encode<SavedSession>(SavedSession { root: a.session.clone(), panes, pane: a.pane, tree: a.tree.shown, tree_wide: a.tree.wide ?? 0 })
+}
+
+/// The order to keep the tabs and panes, if the program was started with a folder.
+pub fn App.session_order(a: App) -> Option<Keep> {
+    if a.session == "" { .None } else { .Some(.Session { root: a.session.clone(), text: a.session_text(true) }) }
+}
+
+/// Writes the tabs and panes of the folder `root`. Losing them is no harm, so it says nothing if it can't.
+priv fn write_session(folder: str, root: str, text: str) needs { std.sys.Fs } {
+    if folder == "" { return }
+    let file = session_file(folder, root)
+    let _done = try {
+        make_private_folder(folder)?
+        make_private_folder(std.path.parent(file) ?? folder)?
+        write_private(file, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Opens the files again that were open in the folder the last time. Those that are gone stay closed.
+/// Changes nothing if there are none.
+pub fn App.reopen_session(mut a: App) needs { std.sys.Fs } {
+    if a.keep_in == "" || a.session == "" { return }
+    let was = try { std.json.decode<SavedSession>(std.sys.Fs.read_text(session_file(a.keep_in, a.session))?)? } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+        std.json.Bad { .. } => return,
+    }
+    if was.root != a.session { return }
+    let panes: Vec<Pane> = []
+    let active = 0u64
+    for p in 0..was.panes.len() {
+        let old: view SavedPane = was.panes[p]
+        let new = Pane { docs: [], below: old.below && panes.len() > 0, wide: share(old.wide), tall: share(old.tall) }
+        for i in 0..old.tabs.len() {
+            let tab: view SavedTab = old.tabs[i]
+            if tab.path == "" || (new.docs.find_index({ d => d.file.path == tab.path }) is .Some(_)) { continue }
+            let .Ok((file, text)) = open_file(from_here(tab.path)) else { continue }
+            if file.is_new() { continue }
+            let e = stafr.Editor.new(text.clone(), colours_for(file.language()))
+            e.goto_line(tab.line, tab.column)
+            let d = Doc { file: move file, editor: move e, saved: move text, unseen: true }
+            // The first check in a project is about all of its files.
+            if request_for(tab.path, 0) is .Some(r) && tab.path.ends_with(".blood") { d.check_root = r.root.clone(); d.check_state = "Checking" }
+            if i == old.at { new.at = new.docs.len() }
+            new.docs.push(move d)
+        }
+        if new.docs.len() == 0 { continue }
+        if p == was.pane { active = panes.len() }
+        panes.push(move new)
+    }
+    if panes.len() == 0 { return }
+    a.panes = move panes
+    a.pane = active
+    swap_in(mut a)
+    a.tree.focused = false
+    a.tree.shown = was.tree
+    if was.tree_wide > 0 { a.tree.wide = .Some(was.tree_wide) }
+    follow_file(mut a)
+    want_check(mut a)
+    a.unseen = false
+    a.look_for_copy()
+}
+
+priv fn share(n: u64) -> u64 { std.num.min<u64>(std.num.max<u64>(n, 1), MOST_SHARE) }

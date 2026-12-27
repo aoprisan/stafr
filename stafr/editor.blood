@@ -22,9 +22,15 @@ pub struct Editor<H> {
     priv rev: u64
     /// The selection runs from here to the caret.
     priv anchor: Option<u64> = .None
+    /// The other carets, in order and apart from each other. See carets.blood.
+    priv more: Vec<Caret> = []
+    /// `add_next` only looks for whole words.
+    priv whole: bool = false
     priv colours: Colours<H>
     /// Reported problems, by position.
     priv spots: Vec<Spot> = []
+    /// Lines that differ from an older version, in order.
+    priv signs: Vec<ChangedLine> = []
     priv steps: Steps = Steps {}
     /// Hidden lines, in order of the rows that they are under. One is inside another or apart from it.
     priv folds: Vec<Fold> = []
@@ -50,6 +56,12 @@ pub struct Editor<H> {
     /// Words tried by `complete`.
     priv offer: Option<Offer> = .None
     priv shown: str = ""
+}
+
+/// Colours the text as another language from now on.
+pub fn Editor.set_colours<H: Highlighter>(mut e: Editor<H>, move colours: H) {
+    e.colours.before.clear()
+    e.colours.before.push(move colours)
 }
 
 /// An editor over `text`, with the caret at the start. Lines must end in `\n`. `colours` is the
@@ -101,6 +113,8 @@ pub fn Editor.selected_text<H: Highlighter>(e: Editor<H>) -> str {
 /// Selects from byte `from` to byte `to`, where the caret goes. `to` may come first. Both move to
 /// the end of the character they are inside.
 pub fn Editor.select<H: Highlighter>(mut e: Editor<H>, from: u64, to: u64) {
+    e.more.clear()
+    e.whole = false
     e.move_to(from)
     e.anchor = .Some(e.caret())
     e.move_to(to)
@@ -133,9 +147,17 @@ pub fn Editor.set_text<H: Highlighter>(mut e: Editor<H>, text: str) {
     e.away = away
 }
 
-/// Puts `text` in place of the selection, or at the caret, as one undo step.
+/// Puts `text` in place of the selection, or at the caret, as one undo step. With several carets, it
+/// goes to each.
 pub fn Editor.insert<H: Highlighter>(mut e: Editor<H>, text: str) {
+    if e.more.len() > 0 {
+        let (list, _) = all_carets(e)
+        write_at(mut e, list, [text.clone() for _c in list], .Other)
+        return
+    }
     if e.selection() is .Some(s) {
+        // `tui` leaves it alone if that is the same text.
+        if e.text[s.start..s.end] == text { e.goto(s.end); return }
         let _ = e.input.replace_range(s.start, s.end, text)
     } else {
         let _ = e.input.insert(text)
@@ -143,9 +165,9 @@ pub fn Editor.insert<H: Highlighter>(mut e: Editor<H>, text: str) {
     sync(mut e)
 }
 
-/// Deletes the selected text and returns it.
+/// Deletes the selected text and returns it, as `selected_texts` does.
 pub fn Editor.cut<H: Highlighter>(mut e: Editor<H>) -> str {
-    let text = e.selected_text()
+    let text = e.selected_texts()
     if text != "" { e.insert("") }
     text
 }
@@ -172,10 +194,12 @@ priv fn refresh<H: Highlighter>(mut e: Editor<H>, undoing: bool = false) {
     }
     forget_after(mut e.colours, row_of(e.starts, change.at))
     follow_edit(mut e.spots, e.text, text, change)
+    follow_signs(mut e.signs, e.text, e.starts, text, change)
     follow_folds(mut e.folds, e.text, e.starts, text, change, undoing)
     e.text = move text
     e.rev = rev
     e.anchor = .None
+    e.more.clear()
     e.grabbed = Range { start: e.caret(), end: e.caret() }
     index_lines(e.text, mut e.starts)
     find_all(e.text, e.query, mut e.matches)
@@ -185,6 +209,8 @@ priv fn refresh<H: Highlighter>(mut e: Editor<H>, undoing: bool = false) {
 /// nothing.
 pub fn Editor.goto<H: Highlighter>(mut e: Editor<H>, at: u64) {
     e.anchor = .None
+    e.more.clear()
+    e.whole = false
     e.move_to(at)
 }
 
@@ -218,36 +244,52 @@ priv fn Editor.press<H: Highlighter>(mut e: Editor<H>, code: u32) {
 pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) -> bool {
     if key.kind == terminal.KEY_RELEASE { return false }
     e.away = false
-    let before = (e.input.rev(), e.caret(), e.anchor)
-    let selected = e.selection()
+    let before = (e.input.rev(), e.caret(), e.anchor, e.more.len())
+    // Moving all of them may leave the main one where it is.
+    let many = e.more.len() > 0
     if key.mods == terminal.MOD_ALT && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
         let _ = e.move_lines(key.code == terminal.KEY_DOWN)
     } else if key.mods == terminal.MOD_CTRL && key.code == 'd' {
-        e.duplicate_lines()
+        let _ = e.add_next()
+    } else if (key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) && key.code == 'l') || (key.mods == terminal.MOD_ALT && key.code == 'a') {
+        let _ = e.add_all()
+    } else if key.mods == (terminal.MOD_CTRL | terminal.MOD_ALT) && (key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN) {
+        let _ = e.add_row(key.code == terminal.KEY_DOWN)
     } else if moves_caret(key.code) {
-        let start = e.caret()
-        if key.mods == 0 && key.code == terminal.KEY_LEFT && selected is .Some(s) {
-            e.goto(s.start)
-        } else if key.mods == 0 && key.code == terminal.KEY_RIGHT && selected is .Some(s) {
-            e.goto(s.end)
-        } else if (key.mods & terminal.MOD_SHIFT) != 0 {
-            if e.anchor is .None { e.anchor = .Some(start) }
-            e.move_by(key.code, key.mods & ~terminal.MOD_SHIFT)
-        } else {
-            e.anchor = .None
-            e.move_by(key.code, key.mods)
-        }
+        if many { move_carets(mut e, key); return true }
+        e.move_key(key)
     } else if key.code == terminal.KEY_ESCAPE {
-        e.anchor = .None
+        // The selection goes with the next one.
+        if !e.drop_carets() { e.anchor = .None }
     } else if key.mods == terminal.MOD_CTRL && key.code == 'a' {
         e.select_all()
     } else if undoes(key) is .Some(redo) {
         step_history(mut e, redo)
+    } else if many {
+        if !edit_carets(mut e, key) { return false }
     } else {
         e.edit(key)
     }
     reveal_caret(mut e)
-    before != (e.input.rev(), e.caret(), e.anchor)
+    before != (e.input.rev(), e.caret(), e.anchor, e.more.len())
+}
+
+/// Moves the main caret by a key, and the end of its selection with Shift.
+fn Editor.move_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
+    let start = e.caret()
+    let selected = e.selection()
+    e.whole = false
+    if key.mods == 0 && key.code == terminal.KEY_LEFT && selected is .Some(s) {
+        e.goto(s.start)
+    } else if key.mods == 0 && key.code == terminal.KEY_RIGHT && selected is .Some(s) {
+        e.goto(s.end)
+    } else if (key.mods & terminal.MOD_SHIFT) != 0 {
+        if e.anchor is .None { e.anchor = .Some(start) }
+        e.move_by(key.code, key.mods & ~terminal.MOD_SHIFT)
+    } else {
+        e.anchor = .None
+        e.move_by(key.code, key.mods)
+    }
 }
 
 priv fn moves_caret(code: u32) -> bool {
@@ -323,7 +365,7 @@ priv fn Editor.edit<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
         e.insert("")
     } else if selected && types_text(key) {
         e.insert(std.text.from_scalar(key.code))
-    } else if key.code == '}' && types_text(key) && e.closes_block() {
+    } else if key.code == '}' && types_text(key) && e.closes_block_at(e.caret()) {
         let at = e.caret()
         let _ = e.input.replace_range(at - TAB_WIDTH, at, "}")
         sync(mut e)
@@ -359,9 +401,17 @@ priv fn types_text(key: tui.KeyEvent) -> bool {
 pub fn Editor.paste<H: Highlighter>(mut e: Editor<H>, bytes: [u8]) {
     let raw = std.text.from_utf8_lossy(bytes)
     let text = std.text.replace(std.text.replace(std.text.replace(raw, "\r\n", "\n"), "\r", "\n"), "\t", "    ")
-    let clean = std.bytes.Bytes.with_capacity(text.len())
-    terminal.push_sanitized(mut clean, text, true)
-    e.insert(std.bytes.Bytes.into_str_lossy(move clean))
+    let buffer = std.bytes.Bytes.with_capacity(text.len())
+    terminal.push_sanitized(mut buffer, text, true)
+    let clean = std.bytes.Bytes.into_str_lossy(move buffer)
+    // As many lines as carets means one for each.
+    let lines = (if clean.ends_with("\n") { clean[0..clean.len() - 1].clone() } else { clean.clone() }).split("\n")
+    if e.more.len() > 0 && lines.len() == e.caret_count() {
+        let (list, _) = all_carets(e)
+        write_at(mut e, list, [one.clone() for one in lines], .Other)
+        return
+    }
+    e.insert(clean)
 }
 
 /// Moves to `row`, keeping the cell column where the line is long enough.
@@ -373,7 +423,13 @@ priv fn Editor.move_to_row<H: Highlighter>(mut e: Editor<H>, row: u64) {
 
 /// Starts a line with the same indent, and one step more after an opening bracket.
 pub fn Editor.new_line<H: Highlighter>(mut e: Editor<H>) {
-    let at = if e.selection() is .Some(s) { s.start } else { e.caret() }
+    let (list, _) = all_carets(e)
+    if list.len() > 1 { write_at(mut e, list, [line_break(e, left_of(c)) for c in list], .Other); return }
+    e.insert(line_break(e, left_of(list[0])))
+}
+
+/// The line break to put at byte `at`, with the indent after it.
+priv fn line_break<H: Highlighter>(e: Editor<H>, at: u64) -> str {
     let from = e.starts[row_of(e.starts, at)]
     let code = from
     while code < at && (e.text.byte(code) == ' ' || e.text.byte(code) == '\t') { code += 1 }
@@ -385,13 +441,12 @@ pub fn Editor.new_line<H: Highlighter>(mut e: Editor<H>) {
         let c = e.text.byte(last - 1)
         if c == '{' || c == '(' || c == '[' { push_spaces(mut line, TAB_WIDTH) }
     }
-    e.insert(line)
+    line
 }
 
 /// Whether a `}` typed here should move back one step: only spaces before it, and at least four.
-priv fn Editor.closes_block<H: Highlighter>(e: Editor<H>) -> bool {
-    let from = e.starts[caret_row(e)]
-    let at = e.caret()
+fn Editor.closes_block_at<H: Highlighter>(e: Editor<H>, at: u64) -> bool {
+    let from = e.starts[row_of(e.starts, at)]
     if at < from + TAB_WIDTH { return false }
     for i in from..at { if e.text.byte(i) != ' ' { return false } }
     true

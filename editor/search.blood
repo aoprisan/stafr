@@ -115,6 +115,7 @@ priv fn open_search(mut a: App, query: str) needs { std.sys.Fs } {
     let text = if query == "" { a.search.query.clone() } else { query.clone() }
     a.editor.search("")
     a.in_with = false
+    a.search.replaces = false
     a.search.root = a.project.clone() ?? project_of(a.file.path)
     a.search.reread = true
     a.prompt = .Search
@@ -145,6 +146,12 @@ pub fn App.look(mut a: App) {
     a.search.reread = false
 }
 
+/// Whether a tab in any pane has the file at `path`.
+fn App.is_open(a: App, path: str) -> bool {
+    for p in 0..a.panes.len() { if a.tab_with(p, path) is .Some(_) { return true } }
+    false
+}
+
 /// The search as it is on the screen.
 pub struct Search {
     pub query: str = ""
@@ -153,6 +160,8 @@ pub struct Search {
     priv last: u64 = 0
     priv waits: bool = false
     priv reread: bool = true
+    /// Whether there is a row for a replacement.
+    priv replaces: bool = false
     /// The row that was chosen last, to go on from there.
     priv chosen: u64 = 0
 }
@@ -183,6 +192,119 @@ priv fn go_to_found(mut a: App) needs { std.sys.Fs } {
 /// What the prompt says about the list.
 priv fn search_hint(a: App) -> str {
     if a.entry.is_empty() { return "Type text to find in all files, Esc: close" }
-    if a.picker.shown.len() > 0 { return a.picker.hint() }
+    if a.picker.shown.len() > 0 { return if a.search.replaces { "${a.picker.hint()}, Esc: close" } else { "${a.picker.hint()}, Ctrl-R: replace" } }
     if a.search.waits { "Searching" } else { "No matches, Esc: close" }
+}
+
+/// Handles the keys for replacing in all files. Returns false for any other.
+priv fn on_replace_key(mut a: App, key: tui.KeyEvent) -> bool {
+    let again = key.mods == terminal.MOD_CTRL && (key.code == 'r' || key.code == 'h')
+    if again && !a.search.replaces { a.search.replaces = true; a.in_with = true; return true }
+    if !a.search.replaces { return false }
+    if key.code == terminal.KEY_TAB { a.in_with = !a.in_with; return true }
+    if !again && !(a.in_with && key.code == terminal.KEY_ENTER) { return false }
+    if a.search.waits {
+        a.note = "Still searching"
+    } else if a.picker.shown.len() == 0 {
+        a.note = "Nothing to replace"
+    } else if a.picker.cut_short {
+        a.note = "Too much to replace at once. Look for something longer"
+    } else {
+        a.question = .ReplaceAll
+    }
+    true
+}
+
+/// The full paths of the files with the text, each once.
+priv fn found_files(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in a.picker.places { if out.len() == 0 || out[out.len() - 1] != p.path { out.push(p.path.clone()) } }
+    out
+}
+
+priv fn some(count: u64, one: str, more: str) -> str { if count == 1 { "1 $one" } else { "$count $more" } }
+
+priv fn replace_question(a: App) -> str {
+    let files = found_files(a)
+    let closed = 0u64
+    for f in files { if !a.is_open(f) { closed += 1 } }
+    let undo = if closed == 0 { "" } else if closed == files.len() { " There is no undo." } else { " Undo only works in open files." }
+    "Replace in ${some(a.picker.places.len(), "line", "lines")} of ${some(files.len(), "file", "files")}?$undo y: replace, n: cancel"
+}
+
+/// What to change to replace each match in `text`.
+priv fn changes_in(text: str, query: str, with: str) -> Vec<stafr.Replacement> {
+    [stafr.Replacement { range: r, text: with.clone() } for r in stafr.find_ranges(text, query)]
+}
+
+/// Replaces the text in all files that were found. Open files change in their editors, and those that
+/// had nothing unsaved are saved.
+priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
+    let (query, with) = (a.search.query.clone(), a.with.text().clone())
+    let files = found_files(a)
+    a.close_prompt()
+    let places = 0u64
+    let changed = 0u64
+    let failed: Vec<str> = []
+    swap_out(mut a)
+    for path in files {
+        let done: Option<u64> = .None
+        let written: Option<(File, str)> = .None
+        for p in 0..a.panes.len() {
+            let .Some(at) = a.panes[p].docs.find_index({ d => d.file.path == path }) else { continue }
+            let changes = changes_in(a.panes[p].docs[at].editor.text(), query, with)
+            let _ = a.panes[p].docs[at].editor.replace_ranges(changes)
+            // The same file in another pane has the same text, and is saved once.
+            if done is .None && changes.len() > 0 && !a.panes[p].docs[at].modified {
+                let text = a.panes[p].docs[at].editor.text().to_owned()
+                match a.panes[p].docs[at].file.save(text, false) {
+                    .Done => { written = .Some((a.panes[p].docs[at].file.clone(), text)) },
+                    .ChangedOnDisk => failed.push("${std.path.file_name(path) ?? path} is not saved, because it changed on disk"),
+                    .Failed { why } => failed.push("${std.path.file_name(path) ?? path} is not saved: $why"),
+                }
+            }
+            done = .Some(changes.len())
+            if written is .Some((file, text)) {
+                a.panes[p].docs[at].file = file.clone()
+                a.panes[p].docs[at].saved = text.clone()
+            }
+            a.panes[p].docs[at].modified = a.panes[p].docs[at].editor.text() != a.panes[p].docs[at].saved
+            keep_again(mut a, p, at)
+        }
+        if done is .None {
+            match move open_file(path) {
+                .Ok((file, text)) => {
+                    let changes = changes_in(text, query, with)
+                    // Someone else was faster, or it is gone.
+                    if changes.len() == 0 { continue }
+                    match file.save(replaced(text, changes), false) {
+                        .Done => { done = .Some(changes.len()) },
+                        .ChangedOnDisk => failed.push("$path changed just now"),
+                        .Failed { why } => failed.push("$path: $why"),
+                    }
+                },
+                .Err(why) => failed.push(move why),
+            }
+        }
+        if done is .Some(n) && n > 0 { places += n; changed += 1 }
+    }
+    swap_in(mut a)
+    a.aid.stale = true
+    a.disk += 1
+    want_check(mut a)
+    a.note = "Replaced ${some(places, "place", "places")} in ${some(changed, "file", "files")}"
+    if failed.len() > 0 { a.note = "${a.note}. ${failed[0]}${if failed.len() > 1 { ", and ${failed.len() - 1} more" } else { "" }}" }
+}
+
+/// `text` with the changes made, which are in order.
+priv fn replaced(text: str, changes: Vec<stafr.Replacement>) -> str {
+    let out = ""
+    let done = 0u64
+    for c in changes {
+        out.push(text[done..c.range.start])
+        out.push(c.text)
+        done = c.range.end
+    }
+    out.push(text[done..text.len()])
+    out
 }

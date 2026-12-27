@@ -44,7 +44,12 @@ priv fn on_line_key(mut a: App, key: tui.KeyEvent) -> bool {
     let ctrl = key.mods == terminal.MOD_CTRL
     let ctrl_shift = key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT)
     let copies = (key.mods & ~terminal.MOD_CTRL) == (terminal.MOD_ALT | terminal.MOD_SHIFT)
-    if ctrl && key.code == 'l' {
+    // Many terminals send Ctrl-Shift-L as Ctrl-L.
+    if ctrl && key.code == 'd' {
+        if !a.editor.add_next() { a.note = if a.editor.selection() is .None { "No word here" } else { "No other place with this text" } }
+    } else if (ctrl_shift && key.code == 'l') || (key.mods == terminal.MOD_ALT && key.code == 'a') {
+        if a.editor.add_all() == 0 { a.note = "No word here" }
+    } else if ctrl && key.code == 'l' {
         a.editor.select_lines()
     } else if ctrl_shift && key.code == 'k' {
         a.editor.delete_lines()
@@ -70,7 +75,7 @@ priv fn on_line_key(mut a: App, key: tui.KeyEvent) -> bool {
 
 /// Copies or cuts the selection, or else the whole line.
 priv fn copy_or_cut(mut a: App, cuts: bool) {
-    let text = a.editor.selected_text()
+    let text = a.editor.selected_texts()
     let line = text == ""
     if line {
         let caret = a.editor.caret()
@@ -93,7 +98,7 @@ priv fn copy_or_cut(mut a: App, cuts: bool) {
 /// Puts back what was copied last. A whole line goes above the caret's.
 priv fn paste_copied(mut a: App) {
     let text = a.copied.clone()
-    if !a.copied_line || a.editor.selection() is .Some(_) { a.editor.paste(std.bytes.of_str(text)); return }
+    if !a.copied_line || a.editor.selection() is .Some(_) || a.editor.caret_count() > 1 { a.editor.paste(std.bytes.of_str(text)); return }
     let (line, column) = a.editor.position()
     a.editor.goto_line(line)
     a.editor.insert(text)

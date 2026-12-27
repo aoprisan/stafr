@@ -1,9 +1,9 @@
-/// `stafr FILE` edits a file in the terminal. `stafr FOLDER` asks for one from that folder first,
-/// and `stafr` alone from the current folder.
+/// `stafr FILE` edits a file in the terminal. `stafr FOLDER` shows that folder with the files that were
+/// open there the last time, and `stafr` alone the current folder.
 namespace editor
 
 /// Also in each package.blood and CHANGELOG.md. `just version` compares them.
-const VERSION: str = "0.5.0"
+const VERSION: str = "0.6.0"
 
 const USAGE: str = "usage: stafr [FILE or FOLDER]\n       stafr --version"
 
@@ -24,7 +24,7 @@ pub fn main() -> u8 {
         match move start(path) {
             .Ok(app) => {
                 app.keep_in = keep_folder()
-                app.look_for_copy()
+                if app.session != "" { app.reopen_session() } else { app.look_for_copy() }
                 edit(move app)
             },
             .Err(why) => {
@@ -60,6 +60,8 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let keeps = std.sync.Channel.unbounded<Keep>()
     let asks = std.sync.Channel.unbounded<Ask>()
     let lookups = std.sync.Channel.unbounded<Lookup>()
+    let test_orders = std.sync.Channel.unbounded<TestOrder>()
+    let compares = std.sync.Channel.unbounded<Compare>()
     let folder = state.keep_in.clone()
     let env = std.sys.Env.snapshot()
     // Another process may have had the same number before.
@@ -89,24 +91,41 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
                 let _ = waker.wake()
             }
         }
+        let tester = fork {
+            serve_tests(test_orders, TEST) { move msg =>
+                let _ = inbox.send(move msg)
+                let _ = waker.wake()
+            }
+        }
+        let comparer = fork {
+            serve_compares(compares) { move msg =>
+                let _ = inbox.send(move msg)
+                let _ = waker.wake()
+            }
+        }
+        // The files of the last time want a check.
+        hand_over(mut state, requests, asks, lookups, test_orders, compares)
         let code = tui.run(
             mut rt, mut state, config, wake, inbox,
             { mut a, mut v => a.draw(mut v) },
             { mut a, move msg =>
                 let action = a.on_message(move msg)
                 // An answer may lead to another file, which gets checked.
-                hand_over(mut a, requests, asks, lookups)
+                hand_over(mut a, requests, asks, lookups, test_orders, compares)
                 action
             },
             { mut a, event, rx =>
                 a.mouse.now = std.sys.Clock.now()
                 let action = a.on_event(event, rx)
-                hand_over(mut a, requests, asks, lookups)
+                hand_over(mut a, requests, asks, lookups, test_orders, compares)
                 if a.to_clipboard.take() is .Some(text) {
                     if !copy_out(terminal.clip_seq_for(text, caps.mux)) { a.note = "Only copied for Ctrl-V here" }
                 }
                 // Leaving this way, the text is saved or not wanted. Any other end leaves the copy.
-                if action is .Quit { let _ = keeps.try_send(.Nothing) } else { for order in a.to_keep() { let _ = keeps.try_send(order.clone()) } }
+                if action is .Quit {
+                    let _ = keeps.try_send(.Nothing)
+                    if a.session_order() is .Some(order) { let _ = keeps.try_send(order.clone()) }
+                } else { for order in a.to_keep() { let _ = keeps.try_send(order.clone()) } }
                 action
             },
         )
@@ -118,6 +137,10 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
         std.tasks.Task.join_ok(move helper)
         std.sync.Channel.close(lookups)
         std.tasks.Task.join_ok(move searcher)
+        std.sync.Channel.close(test_orders)
+        std.tasks.Task.join_ok(move tester)
+        std.sync.Channel.close(compares)
+        std.tasks.Task.join_ok(move comparer)
         code
     }
     let _ = std.sync.Channel.into_vec(move requests)
@@ -125,14 +148,19 @@ priv fn edit(move app: App) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs
     let _ = std.sync.Channel.into_vec(move keeps)
     let _ = std.sync.Channel.into_vec(move asks)
     let _ = std.sync.Channel.into_vec(move lookups)
+    let _ = std.sync.Channel.into_vec(move test_orders)
+    let _ = std.sync.Channel.into_vec(move compares)
     terminal.WakeChannel.close(move wake)
     code.to_u8()
 }
 
 /// Hands what the program wants to know to the threads that find out.
-priv fn hand_over(mut a: App, requests: std.sync.Channel<Request>, asks: std.sync.Channel<Ask>, lookups: std.sync.Channel<Lookup>) {
+priv fn hand_over(mut a: App, requests: std.sync.Channel<Request>, asks: std.sync.Channel<Ask>, lookups: std.sync.Channel<Lookup>, tests: std.sync.Channel<TestOrder>, compares: std.sync.Channel<Compare>) {
     if a.request.take() is .Some(request) { let _ = requests.try_send(request) }
     if a.ask.take() is .Some(ask) { let _ = asks.try_send(ask) }
+    if a.test_order.take() is .Some(order) { let _ = tests.try_send(order) }
+    want_compare(mut a)
+    if a.compare.take() is .Some(compare) { let _ = compares.try_send(compare) }
     if a.lookup.take() is .Some(lookup) { let _ = lookups.try_send(lookup) }
 }
 

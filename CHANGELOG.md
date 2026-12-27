@@ -1,23 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+Tabs, panes, the mouse, several carets, Git and tests. Still for Blood 0.0.23.
 
 **The editor**
 - Opens each file in a tab, so opening another one no longer asks about unsaved changes. Ctrl-W closes a tab, and Ctrl-Page Down and Up go through them.
 - Splits the window: Ctrl-\ to the right, Alt-- down, and F6 goes to the next pane.
 - Uses the mouse: click, drag, double click and the wheel, and also tabs, the tree, lists and the edges between panes. The terminal's own selection now needs Shift, or Option on a Mac.
 - Finds text in all files of the project, with Ctrl-Shift-F, or Ctrl-F twice.
+- Replaces in all files too, after showing how each line will look.
+- Has several carets. Ctrl-D selects the next place with the same text, Alt-A all of them, and Ctrl-Alt-Up and Down add a caret in the next line.
+- Opens the tabs and panes again that you had in a folder.
+- Marks what differs from the last Git commit, next to the line numbers and in the tree.
+- Runs the project's tests with F5, and lists all errors and failed tests with Alt-E.
+- Makes, renames, moves and deletes files in the tree, with Ctrl-N, F2 and Delete.
 - These keys have changed:
 
 | Now | Before | Does |
 |---|---|---|
 | Alt-Backspace | Ctrl-W, or Alt-Backspace as before | Delete the word before the caret |
+| Shift-Alt-Down | Ctrl-D, or Shift-Alt-Down as before | Copy the line down |
 | Alt-M | Ctrl-\ | Go to the matching bracket |
 
 **The widget**
 - New: `press_at`, `drag_to`, `byte_at`, `in_gutter`, `scroll` and `scroll_sideways`, for the mouse.
 - New: `stafr.editor` has a last parameter `focused`, for drawing an editor without the focus, and `look_like` gives one editor the view of another.
 - New: `find_ranges` gives the matches in any text, as `search` finds them.
+- New: several carets, with `add_next`, `add_all`, `add_row`, `drop_carets`, `caret_count`, `selections` and `selected_texts`. `handle_key` takes Ctrl-D, Ctrl-Shift-L, Alt-A, Ctrl-Alt-Up and Down for them, and Esc while there are several.
+- New: `set_changes` draws signs for changed lines, and `changes` tells where they are now.
+- New: `problems` gives the errors at their current places, `replace_back` finishes a word at every caret, and `set_colours` changes the highlighter's state.
 
 ## 0.5.0
 

@@ -1,0 +1,112 @@
+/// What changed since the last commit.
+namespace editor
+
+fn lines(old: str, new: str) -> str {
+    let out = ""
+    for c in changed_lines(old, new) {
+        out.push("${c.line}${match c.change { .Added => "+", .Changed => "~", .DeletedBelow => "_", .DeletedAbove => "^" }}")
+    }
+    out
+}
+
+test "finds the lines that differ" {
+    assert lines("", "") == "" && lines("a\nb\n", "a\nb\n") == ""
+    assert lines("a\nb\n", "ț\na\nb\n🛒\nx\n") == "1+4+5+"
+    assert lines("a\nb\nc\nd\n", "a\nB\nd\n") == "2~"
+    assert lines("a\nb\nc\nd\n", "a\nB\nB\nc\nd\n") == "2~3~"
+    assert lines("a\nb\nc\nd\n", "b\nd\n") == "1^1_"
+    assert lines("a\nb\n", "") == "1^" && lines("a\nb", "a\nb\n") == "2~"
+}
+
+test "reads the status, and says how files and folders in the tree differ" {
+    let files = read_status(" M a.md\0?? nou ț/\0R  b/c d.md\0b/old.md\0A  b/e\0UU x/y/z\0AA w\0 D gone\0\0?", "/p")
+    assert files == [("/p/a.md", .Changed), ("/p/nou ț/", .New), ("/p/b/c d.md", .Changed), ("/p/b/e", .New), ("/p/x/y/z", .Clashes), ("/p/w", .Clashes), ("/p/gone", .Changed)]
+    let t = Tree {}
+    assert t.change_of("/p/a.md") is .None
+    t.set_changed(files)
+    assert t.change_of("/p/a.md") is .Some(.Changed) && t.change_of("/p/b") is .Some(.Changed) && t.change_of("/p/b/e") is .Some(.New)
+    assert t.change_of("/p/nou ț") is .Some(.New) && t.change_of("/p/nou ț/adânc/x") is .Some(.New) && t.change_of("/p/nou") is .None
+    assert t.change_of("/p/x") is .Some(.Clashes) && t.change_of("/p/x/y") is .Some(.Clashes) && t.change_of("/p/x/y/a") is .None
+    t.set_changed([])
+    assert t.change_of("/p/a.md") is .None
+}
+
+test "asks again only when something may have changed" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = open_rig("/p/A.md")?
+        want_compare(mut r.app)
+        assert r.app.compare.take() is .Some(Compare { path: "/p/A.md", text: "ț", reread: 1, .. })
+        want_compare(mut r.app)
+        r.send(F6)
+        want_compare(mut r.app)
+        assert r.app.compare is .None
+        r.send("x$SPLIT")
+        want_compare(mut r.app)
+        assert r.app.compare.take() is .Some(Compare { text: "xț", reread: 1, .. })
+        // The answer is about the text as it was.
+        r.send("\u{1b}[H\r")
+        let _ = r.app.on_message(.Compared(Compared { path: "/p/A.md", text: "xț", lines: [stafr.ChangedLine { line: 1, change: .Changed }], files: .None }))
+        assert [c.line for c in r.app.editor.changes()] == [2u64] && r.app.panes[0].docs[0].editor.changes().len() == 1
+        r.send(CTRL_S)
+        want_compare(mut r.app)
+        assert r.app.compare.take() is .Some(Compare { reread: 2, .. })
+        r.send("\u{1b}[I")
+        want_compare(mut r.app)
+        assert r.app.compare.take() is .Some(Compare { reread: 3, .. })
+        // Without a file, it is about the tree.
+        let bare = folder_rig("/p")?
+        want_compare(mut bare.app)
+        assert bare.app.compare.take() is .Some(Compare { path: "", folder: "/p", .. })
+    }
+}
+
+/// Runs `git` for a test, with nothing from the user's own settings.
+fn setup_git(root: str, words: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let all: Vec<str> = ["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
+    for w in words { all.push(w.clone()) }
+    let _ = run_command(all, root) { false }?
+}
+
+test "compares with the last commit of a real repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.join(".")?)?
+        std.sys.Fs.make_dir_all(std.path.join(root, "în"))?
+        let file = std.path.join(root, "în/ț 🛒.md")
+        std.sys.Fs.write(file, std.bytes.of_str("unu\r\ndoi\r\n"))?
+        setup_git(root, ["init", "-q"])?
+        // Nothing is committed yet, so there is nothing to compare with.
+        let early = compare_once(Compare { path: file.clone(), text: "x\n", folder: root.clone(), reread: 1 })
+        assert early.lines.len() == 0 && early.files == .Some([("${std.path.join(root, "în")}/", .New)])
+        setup_git(root, ["add", "-A"])?
+        setup_git(root, ["commit", "-q", "-m", "x"])?
+        std.sys.Fs.write(std.path.join(root, "nou"), [])?
+        std.sys.Fs.write(file, std.bytes.of_str("unu\r\n"))?
+        let late = compare_once(Compare { path: file.clone(), text: "unu\n2\ntrei\n", folder: root.clone(), reread: 1 })
+        assert late.lines == [stafr.ChangedLine { line: 2, change: .Changed }, stafr.ChangedLine { line: 3, change: .Changed }]
+        assert late.files == .Some([(file.clone(), .Changed), (std.path.join(root, "nou"), .New)])
+        // A new file has no lines to compare with.
+        assert compare_once(Compare { path: std.path.join(root, "nou"), text: "x\n", folder: root.clone(), reread: 1 }).lines.len() == 0
+        std.sys.Fs.remove_tree(std.path.join(root, ".git"))?
+        assert compare_once(Compare { path: file.clone(), text: "x\n", folder: root.clone(), reread: 1 }).files == .Some([])
+    }
+}
+
+/// The worker's answer to one question.
+fn compare_once(move ask: Compare) -> Compared needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let asks = std.sync.Channel.unbounded<Compare>()
+    let got = std.sync.Channel.unbounded<Msg>()
+    let first = scope {
+        let one = fork { serve_compares(asks) { move msg => let _ = got.send(move msg) } }
+        let _ = asks.send(move ask)
+        let first = got.recv() catch { std.sync.ChannelClosed { .. } => Msg.NotKept { why: "" } }
+        std.sync.Channel.close(asks)
+        std.tasks.Task.join_ok(move one)
+        first
+    }
+    let _ = std.sync.Channel.into_vec(move asks)
+    let _ = std.sync.Channel.into_vec(move got)
+    match move first { .Compared(c) => c, _ => Compared { path: "", text: "", lines: [], files: .None } }
+}

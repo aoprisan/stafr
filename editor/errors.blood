@@ -1,0 +1,67 @@
+/// The list of all errors from the last check.
+namespace editor
+
+/// What the last check of a project found.
+pub struct Report {
+    /// The project, as a full path.
+    priv root: str = ""
+    priv found: Vec<(str, stafr.Problem)> = []
+    /// How many errors name no place.
+    priv unplaced: u64 = 0
+    /// Why there is no result, or "".
+    priv why: str = ""
+}
+
+priv fn report_of(root: str, outcome: Outcome) -> Report {
+    match outcome {
+        .Checked { found, unplaced } => Report { root: root.clone(), found: found.clone(), unplaced },
+        .Failed { why } => Report { root: root.clone(), why: why.clone() },
+    }
+}
+
+/// The problems of the file at `path` where they are now, if it is open and was checked in `root`.
+priv fn App.problems_in(a: App, root: str, path: str) -> Option<Vec<stafr.Problem>> {
+    if a.file.path == path { return if a.check_root == root { .Some(a.editor.problems()) } else { .None } }
+    for p in 0..a.panes.len() {
+        if a.tab_with(p, path) is .Some(at) {
+            let d: view Doc = a.panes[p].docs[at]
+            return if d.check_root == root { .Some(d.editor.problems()) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Lists the errors, file by file, and the tests that failed, to go to one of them.
+priv fn list_errors(mut a: App) {
+    let failed = a.testing.failures.len() > 0
+    if a.checking != "" && !failed { a.note = "Still checking"; return }
+    if a.report.root == "" && !failed { a.note = "Nothing checked yet. Saving a .blood file checks its project"; return }
+    if a.report.why != "" && !failed { a.note = "Check failed: ${a.report.why}"; return }
+    let lines: Vec<str> = []
+    let places: Vec<Place> = []
+    let done: Vec<str> = []
+    for (name, _) in a.report.found {
+        if done.contains(name) { continue }
+        done.push(name.clone())
+        let path = std.path.join(a.report.root, name)
+        let here = a.problems_in(a.report.root, path) ?? [f.1.clone() for f in a.report.found if f.0 == name]
+        for one in here {
+            lines.push("$name:${one.line}:${one.column}  ${one.message}")
+            places.push(Place { path: path.clone(), line: one.line, column: one.column })
+        }
+    }
+    let rest = if a.report.unplaced == 0 { "" } else { "${a.report.unplaced} more without a place. `blood check` shows them" }
+    // Those that failed because code doesn't compile are errors above as well.
+    for f in a.testing.failures {
+        let .Some(place) = f.place else { rest = "`blood test` shows more"; continue }
+        if places.contains(place) { continue }
+        lines.push("${std.path.relative(a.testing.root, place.path)}:${place.line}  ${f.message}")
+        places.push(place.clone())
+    }
+    if lines.len() == 0 { a.note = if rest == "" { "No errors" } else { rest }; return }
+    a.picker = Picker { files: move lines, places: move places }
+    a.prompt = .Places
+    a.entry = tui.TextInputState.single_line()
+    a.picker.filter("")
+    a.note = rest
+}

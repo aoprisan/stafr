@@ -18,6 +18,8 @@ pub struct Doc {
     priv check_root: str = ""
     /// Quitting may lose its changes.
     priv dropped: bool = false
+    /// As in `App`.
+    priv unseen: bool = false
     /// When it was last in use, as a count.
     priv used: u64 = 0
 }
@@ -65,6 +67,7 @@ priv fn exchange(mut a: App) {
     std.mem.swap(mut a.check_state, mut d.check_state)
     std.mem.swap(mut a.check_root, mut d.check_root)
     std.mem.swap(mut a.dropped, mut d.dropped)
+    std.mem.swap(mut a.unseen, mut d.unseen)
     panes[pane].docs[at] = move d
     a.panes = move panes
 }
@@ -118,10 +121,12 @@ priv fn show_tab(mut a: App, pane: u64, at: u64) needs { std.sys.Fs } {
 /// Follows a change of the file in use.
 priv fn now_here(mut a: App) needs { std.sys.Fs } {
     forget_aid(mut a)
+    forget_compared(mut a)
     if a.file.is_none() { return }
     follow_file(mut a)
     // A check for another project may have stopped the one for this.
     if a.check_state == "Checking" && a.check_root != a.checking { want_check(mut a) }
+    if a.unseen { a.unseen = false; a.look_for_copy() }
 }
 
 /// Adds a tab for `d` after the one in use, and goes there. Without a file, `d` takes that place.
@@ -203,8 +208,46 @@ priv fn drop_tab(mut a: App) needs { std.sys.Fs } {
     swap_out(mut a)
     let pane = a.pane
     let at = a.panes[pane].at
+    take_out(mut a, pane, at)
+    swap_in(mut a)
+    leave_empty(mut a, root)
+    now_here(mut a)
+}
+
+/// Closes all tabs with the file `path` or one below it, for good.
+priv fn close_under(mut a: App, path: str) needs { std.sys.Fs } {
+    let root = a.project.clone() ?? a.tree.root.clone()
+    a.closed.retain { p => !is_under(p.path, path) }
+    forget_aid(mut a)
+    swap_out(mut a)
+    loop {
+        let next: Option<(u64, u64)> = .None
+        for p in 0..a.panes.len() {
+            for at in 0..a.panes[p].docs.len() { if is_under(a.panes[p].docs[at].file.path, path) { next = .Some((p, at)) } }
+        }
+        let .Some((p, at)) = next else { break }
+        if a.panes[p].docs[at].kept is .Some((kept, _)) { a.gone.push(kept.clone()) }
+        take_out(mut a, p, at)
+    }
+    swap_in(mut a)
+    leave_empty(mut a, root)
+}
+
+/// Shows the tree if no file is open.
+priv fn leave_empty(mut a: App, root: str) needs { std.sys.Fs } {
+    if !a.file.is_none() { return }
+    // The tree stays where it was.
+    a.project = .Some(root.clone())
+    show_tree(mut a)
+}
+
+/// Removes a tab while all of them are in the panes.
+priv fn take_out(mut a: App, pane: u64, at: u64) {
+    let shown = a.panes[pane].at
     let _ = a.panes[pane].docs.try_remove(at)
     if a.panes[pane].docs.len() > 0 {
+        if at < shown { a.panes[pane].at -= 1 }
+        if at != shown { return }
         a.panes[pane].at = 0
         for i in 0..a.panes[pane].docs.len() {
             if a.panes[pane].docs[i].used > a.panes[pane].docs[a.panes[pane].at].used { a.panes[pane].at = i }
@@ -215,13 +258,6 @@ priv fn drop_tab(mut a: App) needs { std.sys.Fs } {
         a.panes = one_pane()
         a.pane = 0
     }
-    swap_in(mut a)
-    if a.file.is_none() {
-        // The tree stays where it was.
-        a.project = .Some(root)
-        show_tree(mut a)
-    }
-    now_here(mut a)
 }
 
 /// Removes a pane without tabs. Those next to it take its room.
@@ -230,6 +266,7 @@ priv fn drop_pane(mut a: App, pane: u64) {
     let _ = a.panes.try_remove(pane)
     // The next one in the column becomes its first.
     if !below && pane < a.panes.len() && a.panes[pane].below { a.panes[pane].below = false; a.panes[pane].wide = wide }
+    if pane != a.pane { if pane < a.pane { a.pane -= 1 }; return }
     a.pane = if pane > 0 && (below || pane == a.panes.len()) { pane - 1 } else { pane }
 }
 
@@ -289,6 +326,7 @@ priv fn split(mut a: App, down: bool) {
     a.panes.insert(at, move new) ?? ()
     a.pane = at
     swap_in(mut a)
+    forget_compared(mut a)
 }
 
 /// Handles the keys for tabs and panes. Returns false for any other.

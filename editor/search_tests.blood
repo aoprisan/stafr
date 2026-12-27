@@ -152,3 +152,67 @@ test "the worker answers the newest search, and ends when the channel closes" {
         assert got == [(2, 3)]
     }
 }
+
+test "replaces in all files, after showing what will change" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        put("/p/d.md", "salut d")?
+        let r = open_rig("/p/b.md")?
+        r.send("$CTRL_O/p/d.md\r")
+        r.send("\u{1b}[Fx$SPLIT$ALT_1")
+        // This one has unsaved changes, in two panes. The other is open and saved.
+        r.send("$CTRL_SHIFT_F")
+        r.send("salut")
+        r.seek()
+        assert shows(r, "Ctrl-R: replace")
+        r.send("${CTRL_R}pa ț")
+        assert r.app.entry.text() == "salut" && r.app.with.text() == "pa ț" && shows(r, " Replace:")
+        assert r.term.row(1).starts_with(" a.md:4  SALUTpa ț")
+        r.send("\r")
+        assert r.app.question is .ReplaceAll && shows(r, "Replace in 4 lines of 3 files? Undo only works in open files.")
+        assert r.term.row(1).starts_with(" a.md:4  SALUTpa ț")
+        r.send("n")
+        assert disk("/p/a.md")?.starts_with("unu\n    zice Salut") && r.app.prompt is .Search
+        r.send(CTRL_R)
+        r.send("y")
+        assert shows(r, "Replaced 5 places in 3 files") && r.app.prompt is .None && panes_ok(r.app)
+        assert disk("/p/a.md")? == "unu\n    zice pa ț, pa ț 🛒\n\npa ț" && disk("/p/b.md")? == "nimic\r\nun pa ț\r\n"
+        assert disk("/p/d.md")? == "salut d"
+        // The other pane has the undo history.
+        r.send(F6)
+        r.send("$CTRL_O/p/b.md\r")
+        assert !r.app.modified()
+        r.send(CTRL_Z)
+        assert r.app.editor.text() == "nimic\nun salut\n" && r.app.modified()
+        r.send("$CTRL_O/p/d.md\r")
+        assert r.app.editor.text() == "pa ț dx" && r.app.modified()
+    }
+}
+
+test "replacing in all files stops short of what it can't do safely" {
+    provide { std.sys.MemFs } {
+        put_words()?
+        let r = open_rig("/p/b.md")?
+        r.send("$CTRL_SHIFT_F")
+        r.send("salut$CTRL_R")
+        r.send("\r")
+        assert r.app.question is .None && r.term.row(6).contains("Still searching")
+        r.seek()
+        // One changed and one went since the search. The open one changed on disk.
+        put("/p/a.md", "altceva")?
+        put("/p/b.md", "salut alt")?
+        r.send("\r")
+        r.send("y")
+        assert shows(r, "Replaced 1 place in 1 file") && shows(r, "b.md is not saved")
+        assert disk("/p/a.md")? == "altceva" && disk("/p/b.md")? == "salut alt" && r.app.modified()
+        r.send("$CTRL_SHIFT_F\u{15}zzz")
+        r.seek()
+        r.send("${CTRL_R}\r")
+        assert r.term.row(6).contains("Nothing to replace") && r.app.question is .None
+        r.send("$ESC$CTRL_SHIFT_F\u{15}a")
+        r.seek()
+        r.app.picker.cut_short = true
+        r.send("${CTRL_R}\r")
+        assert r.term.row(6).contains("Too much to replace") && r.app.question is .None
+    }
+}

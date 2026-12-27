@@ -27,6 +27,10 @@ pub enum Msg {
     Answered { id: u64, answer: Answer }
     /// From search.blood.
     Found { id: u64, found: Findings }
+    /// From git.blood.
+    Compared(Compared)
+    /// From testing.blood.
+    TestsDone { id: u64, tested: Tested }
     /// Unsaved text can't be kept.
     NotKept { why: str }
 }
@@ -60,19 +64,20 @@ pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], report:
         // Only the newest one matters.
         while requests.len() > 0 { if requests.try_recv() is .Ok(newer) { request = newer } }
         let output = try {
-            run_check(requests, command, request.root)?
+            run_command(command, request.root) { requests.is_closed() || requests.len() > 0 }?
         } catch {
             std.sys.IoError { kind, .. } => {
                 report(.CheckDone { id: request.id, outcome: .Failed { why: "can't run ${command[0]}: ${kind.message()}" } })
                 continue
             },
         }
-        if output is .Some(json) { report(.CheckDone { id: request.id, outcome: read_outcome(json) }) }
+        // An exit code of 1 only means that there are errors. The output says the rest.
+        if output is .Some((json, _)) { report(.CheckDone { id: request.id, outcome: read_outcome(json) }) }
     }
 }
 
-/// The checker's output, or nothing if it was killed because something newer came.
-priv fn run_check(requests: std.sync.Channel<Request>, words: [str], root: str) -> Option<Vec<u8>> needs { std.sys.Process } fails { std.sys.IoError } {
+/// The output of a command and whether it said that it went well, or nothing if it was killed because `stopped` said so.
+priv fn run_command(words: [str], root: str, stopped: || -> bool) -> Option<(Vec<u8>, bool)> needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command(words[0])
     for word in words[1..words.len()] { std.sys.arg(mut command, word) }
     std.sys.in_dir(mut command, root)
@@ -80,7 +85,7 @@ priv fn run_check(requests: std.sync.Channel<Request>, words: [str], root: str) 
     let child = std.sys.spawn_io(command, options)?
     let out = std.bytes.Bytes.new()
     loop {
-        if requests.is_closed() || requests.len() > 0 {
+        if stopped() {
             std.sys.IoChild.abort(move child)
             return .None
         }
@@ -95,9 +100,8 @@ priv fn run_check(requests: std.sync.Channel<Request>, words: [str], root: str) 
         }
         if read == 0 { break }
     }
-    // Exit code 1 only means that there are errors. The output says the rest.
-    let _ = std.sys.IoChild.close_exit(move child)?
-    .Some(std.bytes.Bytes.into_vec(move out))
+    let good = std.sys.IoChild.close_exit(move child)? is .Code { code: 0 }
+    .Some((std.bytes.Bytes.into_vec(move out), good))
 }
 
 /// Reads the checker's JSON.

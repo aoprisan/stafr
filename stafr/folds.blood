@@ -112,6 +112,8 @@ priv fn fold_rows<H: Highlighter>(mut e: Editor<H>, f: Fold) {
 }
 
 priv fn leave_folds<H: Highlighter>(mut e: Editor<H>) {
+    // Nothing should be typed where nobody sees it.
+    let _ = e.drop_carets()
     if e.anchor is .Some(a) && fold_over(e.folds, row_of(e.starts, a)) is .Some(_) { e.anchor = .None }
     if fold_over(e.folds, caret_row(e)) is .Some(over) { e.goto(caret_end(e, over.head)) }
     e.grabbed = Range { start: e.caret(), end: e.caret() }

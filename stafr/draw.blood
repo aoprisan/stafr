@@ -74,7 +74,7 @@ pub fn palette_for<Msg>(v: tui.View<Msg>) -> Palette {
     if v.theme().mode is .Light { LIGHT } else { DARK }
 }
 
-/// Gutter width in cells: the last line number, a problem sign before it and a space after.
+/// Gutter width in cells: the last line number, a problem sign before it and a sign for changes after.
 priv fn gutter_width(lines: u64) -> u64 { std.text.decimal_len(lines) + 2 }
 
 /// The cell of the caret in the widget as last drawn, as column and row from 0. It is for placing
@@ -184,10 +184,16 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
         v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v =>
             for r in e.rows { v.text(if shows_problem(e, r) { "!" } else { " " }, tui.TextOptions { foreground: palette.problem }) }
         }
-        v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16() - 1), height: .Fill, padding: tui.Insets { right: 1 } }) { v =>
+        v.col(tui.Box { width: tui.Sizing.fixed(gutter.to_u16() - 2), height: .Fill }) { v =>
             for r in e.rows {
                 let colour = if shows_problem(e, r) { palette.problem } else if r == row { palette.current_gutter } else { palette.gutter }
                 v.text("${r + 1}", tui.TextOptions { foreground: colour, width: .Fill, align: .End })
+            }
+        }
+        v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v =>
+            for one in signs_shown(e) {
+                let (sign, foreground) = sign_of(one, palette)
+                v.text(sign, tui.TextOptions { foreground })
             }
         }
         if !focused { draw_unfocused(mut v, e, palette); return }
@@ -202,7 +208,7 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
         })
         for run in e.runs {
             let current = run.start >= line_from && run.start < line_to
-            if !current && !run.problem && !run.selected && !run.found && !run.bracket && run.kind is .Plain { continue }
+            if !current && !run.problem && !run.selected && !run.found && !run.bracket && !run.caret && run.kind is .Plain { continue }
             v.input_span(run.start.to_u32(), (run.end - run.start).to_u32(), style_of(run, palette, current))
         }
     }
@@ -214,6 +220,7 @@ priv fn style_of(run: Run, palette: Palette, current: bool) -> tui.Style {
         background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
         bold: run.kind is .Keyword || run.bracket,
         underline: run.problem,
+        reverse: run.caret,
     }
 }
 
