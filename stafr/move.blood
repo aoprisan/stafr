@@ -77,3 +77,48 @@ pub fn Editor.duplicate_lines<H: Highlighter>(mut e: Editor<H>) {
     e.folds = move folds
     e.select(other + copy.len(), caret + copy.len())
 }
+
+/// Selects the caret's line, or every line in the selection, with the line break at the end. If that
+/// is selected already, adds the next line.
+pub fn Editor.select_lines<H: Highlighter>(mut e: Editor<H>) {
+    let (first, last) = chosen_rows(e)
+    let from = e.starts[first]
+    let to = after_row(e, last)
+    if e.selection() == .Some(Range { start: from, end: to }) && last + 1 < e.starts.len() {
+        to = after_row(e, fold_end(e.folds, last + 1))
+    }
+    e.select(from, to)
+}
+
+/// Where the row after `row` starts, or the end of the text.
+priv fn after_row<H: Highlighter>(e: Editor<H>, row: u64) -> u64 { if row + 1 < e.starts.len() { e.starts[row + 1] } else { e.text.len() } }
+
+/// Deletes the caret's line, or every line that the selection touches. The caret keeps its column.
+pub fn Editor.delete_lines<H: Highlighter>(mut e: Editor<H>) {
+    let (first, last) = chosen_rows(e)
+    let column = e.position().1
+    let from = e.starts[first]
+    let to = after_row(e, last)
+    // Without a line below, the line break before it goes.
+    if last + 1 == e.starts.len() && first > 0 { from = line_end(e.text, e.starts, first - 1) }
+    if from == to { return }
+    e.select(from, to)
+    e.insert("")
+    e.goto_line(std.num.min<u64>(first + 1, e.starts.len()), column)
+}
+
+/// Starts a line with the same indent below the caret's line, or above it, and goes there.
+pub fn Editor.open_line<H: Highlighter>(mut e: Editor<H>, above: bool = false) {
+    let row = caret_row(e)
+    if !above {
+        e.goto(caret_end(e, row))
+        e.new_line()
+        reveal_caret(mut e)
+        return
+    }
+    let from = e.starts[row]
+    let indent = e.text[from..code_start(e, row)].clone()
+    e.goto(from)
+    e.insert("$indent\n")
+    e.goto(from + indent.len())
+}

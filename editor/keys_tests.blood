@@ -1,0 +1,130 @@
+/// The keys of VS Code and Zed.
+namespace editor
+
+/// A key as terminals with the Kitty protocol send it. Modifiers: 2 Shift, 5 Ctrl, 6 both, 9 Cmd.
+fn kitty(code: u64, mods: u64) -> str { "\u{1b}[$code;${mods}u" }
+
+test "Ctrl-L, Ctrl-Shift-K, Ctrl-] and Ctrl-Enter work on lines" {
+    provide { std.sys.MemFs } {
+        put("/a", "  unu\nță 🛒\ntrei")?
+        let r = open_rig("/a")?
+        r.send("\u{c}")
+        assert r.app.editor.selected_text() == "  unu\n"
+        r.send("\u{c}")
+        assert r.app.editor.selected_text() == "  unu\nță 🛒\n"
+        r.app.editor.goto_line(2, 2)
+        r.send(kitty(107, 6))
+        assert r.app.editor.text() == "  unu\ntrei" && r.app.editor.position() == (2, 2)
+        r.send(CTRL_Z)
+        r.app.editor.goto(0)
+        r.send("\u{1d}")
+        assert r.app.editor.text().starts_with("      unu\n")
+        r.send(kitty(91, 5))
+        assert r.app.editor.text().starts_with("  unu\n")
+        r.send("${kitty(13, 5)}x${kitty(13, 6)}y")
+        assert r.app.editor.text() == "  unu\n  y\n  x\nță 🛒\ntrei"
+    }
+}
+
+test "Shift-Alt-Up and Down copy lines" {
+    provide { std.sys.MemFs } {
+        put("/a", "ț\nb")?
+        let r = open_rig("/a")?
+        r.send("\u{1b}[1;4B")
+        assert r.app.editor.text() == "ț\nț\nb" && r.app.editor.position() == (2, 1)
+        r.send("\u{1b}[1;4A")
+        assert r.app.editor.text() == "ț\nț\nț\nb" && r.app.editor.position() == (2, 1)
+    }
+}
+
+test "copying and cutting without a selection takes the line" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\nță")?
+        let r = open_rig("/a")?
+        r.app.editor.goto(2)
+        r.send(CTRL_C)
+        assert r.app.to_clipboard.take() == .Some("unu\n") && r.app.editor.caret() == 2 && shows(r, "Copied the line")
+        // It goes above, and the caret stays on its letter.
+        r.app.editor.goto_line(2, 2)
+        r.send(CTRL_V)
+        assert r.app.editor.text() == "unu\nunu\nță" && r.app.editor.position() == (3, 2)
+        r.send(CTRL_X)
+        assert r.app.editor.text() == "unu\nunu" && r.app.to_clipboard.take() == .Some("ță\n")
+        // A selection goes where the caret is.
+        r.app.editor.select(0, 1)
+        r.send(CTRL_C)
+        r.app.editor.goto(3)
+        r.send(CTRL_V)
+        assert r.app.editor.text() == "unuu\nunu"
+    }
+}
+
+test "F3 finds again, and Ctrl-H replaces" {
+    provide { std.sys.MemFs } {
+        put("/a", "ț a ț b ț")?
+        let r = open_rig("/a")?
+        r.send("\u{1b}[13~")
+        assert shows(r, "Nothing to find yet")
+        r.send("${CTRL_F}ț$ESC\u{1b}[13~")
+        assert shows(r, "2 of 3")
+        r.send("\u{1b}[13~")
+        assert shows(r, "3 of 3")
+        r.send("\u{1b}[13;2~")
+        assert shows(r, "2 of 3")
+        r.send("$ESC${kitty(104, 5)}")
+        assert r.app.prompt is .Find { replace: true, .. }
+        r.send(ESC)
+    }
+}
+
+test "Ctrl-N names a new file, and Alt-N and Alt-P go through the errors" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("a\nb\nc\n")?
+        r.finish(1, .Checked { here: [problem(1, 1, "x"), problem(3, 1, "y")], elsewhere: 0, first: .None })
+        r.send("\u{1b}n")
+        assert r.app.editor.position().0 == 3
+        r.send("\u{1b}p")
+        assert r.app.editor.position().0 == 1
+        r.send("\u{e}")
+        assert shows(r, "Name of the new file")
+        r.send("/nou ț\r")
+        assert r.app.file.path == "/nou ț" && r.app.file.is_new()
+    }
+}
+
+test "Ctrl-Shift-[ only hides and Ctrl-Shift-] only shows" {
+    provide { std.sys.MemFs } {
+        put("/a", "f {\n  ț\n}\n")?
+        let r = open_rig("/a")?
+        r.send(kitty(91, 6))
+        assert r.app.editor.hidden_count() == 1
+        r.send(kitty(91, 6))
+        assert r.app.editor.hidden_count() == 1 && shows(r, "Nothing to hide")
+        // Some terminals send the shifted sign.
+        r.send(kitty(125, 6))
+        assert r.app.editor.hidden_count() == 0
+        r.send(kitty(93, 6))
+        assert shows(r, "Nothing is hidden here")
+    }
+}
+
+test "Cmd works like Ctrl where the terminal passes it on" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu doi\nț")?
+        let r = open_rig("/a")?
+        r.send("x${kitty(115, 9)}")
+        assert disk("/a")? == "xunu doi\nț"
+        r.send("\u{1b}[1;9C")
+        assert r.app.editor.position() == (1, 9)
+        r.send("\u{1b}[1;9B")
+        assert r.app.editor.position() == (2, 2)
+        r.send("\u{1b}[1;9A${kitty(122, 9)}")
+        assert r.app.editor.text() == "unu doi\nț"
+        r.send(kitty(122, 10))
+        assert r.app.editor.text() == "xunu doi\nț"
+        // Alt and Ctrl with Backspace delete a word.
+        r.app.editor.goto(8)
+        r.send("\u{1b}\u{7f}")
+        assert r.app.editor.text() == "xunu \nț"
+    }
+}

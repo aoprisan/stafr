@@ -11,6 +11,7 @@ priv fn go_to(mut a: App, move to: Place) needs { std.sys.Fs } {
     if path == a.file.path {
         a.editor.goto_line(to.line, to.column)
         a.note = "Already in ${a.file.name}"
+        a.tree.focused = false
         return
     }
     if a.modified() {
@@ -32,6 +33,8 @@ priv fn open_place(mut a: App, to: Place) needs { std.sys.Fs } {
             a.file = move file
             a.saved = move text
             forget_aid(mut a)
+            a.tree.focused = false
+            follow_file(mut a)
             want_check(mut a)
             a.look_for_copy()
         },

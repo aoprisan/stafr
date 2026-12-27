@@ -290,3 +290,16 @@ Memory goes from 5 MB to 17 MB with the first question.
 - Nothing is remembered after the file closes.
 
 With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highlighter that does nothing, and hiding one takes 0.01 ms. A draw takes 0.04 ms with nothing hidden and 0.1 ms with everything hidden.
+
+## Project tree
+
+- It comes from the same walk as the file list, so both show the same files. It is read when you go to it, not watched.
+- Folders come first, then names without regard to case.
+- Letters start the file search, so typing a name works from the tree as it did from the list that it replaced.
+- Keys that would change the text do nothing while the tree has them, because nobody is looking at the caret.
+- A narrow terminal has no room for both, so there the tree covers the text.
+
+## Keys
+
+- They follow VS Code and Zed. Without the Kitty protocol a terminal can't tell Ctrl-Shift-E from Ctrl-E or Ctrl-Enter from Enter, so the important ones have a second key.
+- Ctrl-D would add a second caret there. Selecting only one more place would look the same and do something else, so it still copies the line.

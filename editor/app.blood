@@ -39,6 +39,7 @@ pub struct App {
     /// The full path of the folder that was opened, if any.
     pub project: Option<str> = .None
     pub picker: Picker = Picker {}
+    pub tree: Tree = Tree {}
     pub editor: stafr.Editor<Colours>
     /// The text as last loaded or saved.
     priv saved: str
@@ -49,7 +50,11 @@ pub struct App {
     priv with: tui.TextInputState = tui.TextInputState.single_line()
     priv in_with: bool = false
     /// The last text copied or cut here, for Ctrl-V.
-    priv copied: str = ""
+    pub copied: str = ""
+    /// Whether that was a whole line, taken without a selection.
+    pub copied_line: bool = false
+    /// The last text searched for, for F3.
+    pub last_find: str = ""
     /// Text for the terminal's clipboard. The program sends it on.
     pub to_clipboard: Option<str> = .None
     /// A message shown until the next key.
@@ -109,12 +114,13 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
     match event {
         .Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return .Redraw }
-            a.on_key(tui.KeyEvent { code, mods, kind })
+            a.on_key(usual(tui.KeyEvent { code, mods, kind }))
         },
         .Paste { span } => {
             if a.question is .None {
                 a.note = ""
                 forget_aid(mut a)
+                if a.tree.focused && a.prompt is .None { pick_from_project(mut a) }
                 let from = span.off.to_u64()
                 a.paste(rx[from..from + span.len.to_u64()])
             }
@@ -128,7 +134,8 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
     if !(a.question is .None) { return a.answer(key) }
     a.note = ""
     let (rev, caret) = (a.editor.revision(), a.editor.caret())
-    let action = if a.prompt is .None && on_aid_key(mut a, key) { tui.Action.Redraw } else { a.on_other_key(key) }
+    let done = a.prompt is .None && (on_tree_toggle(mut a, key) || if a.tree.focused { on_tree_key(mut a, key) } else { on_aid_key(mut a, key) })
+    let action = if done { tui.Action.Redraw } else { a.on_other_key(key) }
     follow_key(mut a, key, rev, caret)
     action
 }
@@ -136,7 +143,7 @@ priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
 priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     let ctrl = key.mods == terminal.MOD_CTRL
     if ctrl && key.code == 'v' {
-        a.paste(a.copied.clone())
+        if a.prompt is .None { paste_copied(mut a) } else { a.paste(a.copied.clone()) }
         return .Redraw
     }
     if !(a.prompt is .None) {
@@ -151,32 +158,27 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         a.question = .Quit
         return .Redraw
     }
-    if ctrl && key.code == 'l' { a.reload(); return .Redraw }
+    if key.mods == terminal.MOD_ALT && key.code == 'l' { a.reload(); return .Redraw }
+    if on_line_key(mut a, key) { return .Redraw }
     let next = terminal.KEY_F1 + 7
-    if (ctrl && key.code == 'n') || (key.code == next && key.mods == 0) {
+    let only_alt = key.mods == terminal.MOD_ALT
+    if (only_alt && key.code == 'n') || (key.code == next && key.mods == 0) {
         if !a.editor.next_problem() && !go_elsewhere(mut a) { a.note = "No errors to go to" }
         return .Redraw
     }
-    if (ctrl && key.code == 'p') || (key.code == next && key.mods == terminal.MOD_SHIFT) {
+    if (only_alt && key.code == 'p') || (key.code == next && key.mods == terminal.MOD_SHIFT) {
         if !a.editor.previous_problem() && !go_elsewhere(mut a) { a.note = "No errors to go to" }
         return .Redraw
     }
-    if ctrl && (key.code == 'c' || key.code == 'x') {
-        let text = a.editor.selected_text()
-        if text == "" {
-            a.note = "Nothing is selected. Ctrl-Q quits"
-            return .Redraw
-        }
-        if key.code == 'x' { let _ = a.editor.cut() }
-        a.note = if key.code == 'x' { "Cut" } else { "Copied" }
-        a.copied = text.clone()
-        a.to_clipboard = .Some(move text)
+    if ctrl && (key.code == 'c' || key.code == 'x') { copy_or_cut(mut a, key.code == 'x'); return .Redraw }
+    if key.code == terminal.KEY_F1 + 2 && (key.mods & ~terminal.MOD_SHIFT) == 0 {
+        find_again(mut a, key.mods != 0)
         return .Redraw
     }
-    if ctrl && (key.code == 'f' || key.code == 'r') {
+    if ctrl && (key.code == 'f' || key.code == 'r' || key.code == 'h') {
         let selected = a.editor.selection()
         let text = a.editor.selected_text()
-        a.prompt = .Find { from: if selected is .Some(s) { s.start } else { a.editor.caret() }, replace: key.code == 'r' }
+        a.prompt = .Find { from: if selected is .Some(s) { s.start } else { a.editor.caret() }, replace: key.code != 'f' }
         a.in_with = false
         a.entry = tui.TextInputState.single_line().with_text(if std.text.contains(text, "\n") { "" } else { text })
         a.find()
@@ -193,6 +195,14 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         return .Redraw
     }
     let hide = terminal.KEY_F1 + 8
+    let ctrl_shift = key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    if ctrl_shift && (key.code == '[' || key.code == ']') {
+        let (line, _) = a.editor.position()
+        // One only hides, the other only shows.
+        let done = if key.code == ']' { a.editor.show_lines(line) } else { !a.editor.is_hidden(line + 1) && a.editor.toggle_lines() }
+        if !done { a.note = if key.code == ']' { "Nothing is hidden here" } else { "Nothing to hide here" } }
+        return .Redraw
+    }
     let alt = (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_ALT
     let shift = (key.mods & terminal.MOD_SHIFT) != 0
     if (key.code == hide && key.mods == terminal.MOD_SHIFT) || (alt && (key.code == 'H' || (key.code == 'h' && shift))) {
@@ -207,7 +217,7 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         if !a.editor.toggle_lines() { a.note = "Nothing to hide here" }
         return .Redraw
     }
-    if ctrl && key.code == ']' {
+    if (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_CTRL && key.code == '\\' {
         if !a.editor.goto_bracket() { a.note = "No matching bracket" }
         return .Redraw
     }
@@ -215,7 +225,13 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
         a.ask_path()
         return .Redraw
     }
-    if ctrl && key.code == 't' { pick_from_project(mut a); return .Redraw }
+    if ctrl && key.code == 'n' {
+        a.ask_path()
+        a.note = "Name of the new file"
+        return .Redraw
+    }
+    if ctrl && key.code == 'p' { pick_from_project(mut a); return .Redraw }
+    if ctrl && key.code == 't' { ask_by_key(mut a, .Symbols); return .Redraw }
     if ctrl && key.code == 'g' {
         a.prompt = .Line
         a.entry = tui.TextInputState.single_line()
@@ -241,13 +257,14 @@ pub fn App.ask_path(mut a: App) {
 }
 
 pub fn App.close_prompt(mut a: App) {
+    if a.prompt is .Find { .. } && !a.entry.is_empty() { a.last_find = a.entry.text().clone() }
     a.prompt = .None
     a.in_with = false
     a.editor.search("")
 }
 
 /// Looks for what is in the prompt, if it is a search or a file name.
-priv fn App.find(mut a: App) {
+pub fn App.find(mut a: App) {
     if a.prompt is .Files || a.prompt is .Places { let query = a.entry.text().clone(); a.picker.filter(query) }
     if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
 }
@@ -256,7 +273,6 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
     if (a.prompt is .Files || a.prompt is .Places) && on_picker_key(mut a, key) { return }
     if key.code == terminal.KEY_ESCAPE {
         a.close_prompt()
-        keep_picking(mut a)
         return
     }
     let finding = a.prompt is .Find { .. }
@@ -268,7 +284,6 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
         if path != "" {
             if is_folder(path) { let _ = open_project(mut a, path) } else { go_to(mut a, Place { path: move path }) }
         }
-        keep_picking(mut a)
         return
     }
     if a.prompt is .Rename && enter {
@@ -278,7 +293,7 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
         return
     }
     let ctrl = key.mods == terminal.MOD_CTRL
-    if a.prompt is .Find { from, replace } && ctrl && key.code == 'r' {
+    if a.prompt is .Find { from, replace } && ctrl && (key.code == 'r' || key.code == 'h') {
         if replace {
             let count = a.editor.replace_all(a.with.text())
             a.note = "Replaced $count"
@@ -295,9 +310,10 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
         let _ = a.editor.replace_match(a.with.text())
         return
     }
-    if finding && (key.code == terminal.KEY_DOWN || (enter && key.mods == 0)) {
+    let again = key.code == terminal.KEY_F1 + 2
+    if finding && (key.code == terminal.KEY_DOWN || (again && key.mods == 0) || (enter && key.mods == 0)) {
         let _ = a.editor.find_next()
-    } else if finding && (key.code == terminal.KEY_UP || (enter && key.mods == terminal.MOD_SHIFT)) {
+    } else if finding && (key.code == terminal.KEY_UP || (again && key.mods == terminal.MOD_SHIFT) || (enter && key.mods == terminal.MOD_SHIFT)) {
         let _ = a.editor.find_previous()
     } else if enter {
         if parse_place(a.entry.text()) is .Some((line, column)) {
@@ -377,6 +393,8 @@ priv fn App.save(mut a: App, overwrite: bool, then_quit: bool) -> tui.Action nee
             forget_found(mut a)
             a.note = "Saved"
             if then_quit { return .Quit }
+            // It may be new. The tree keeps the keys if it has them.
+            follow_file(mut a)
             if a.target.take() is .Some(to) { open_place(mut a, to); return .Redraw }
             want_check(mut a)
             .Redraw
@@ -465,14 +483,24 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         let covered = if a.prompt is .Find { replace: true, .. } && height > 2 && messages == 0 { 1 } else { 0 }
         let below = messages + covered + 1
         let rows = if height > below { height - below } else { 1 }
-        stafr.editor(mut v, "code", mut a.editor, width, rows)
+        let left = a.tree_beside(width)
+        v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()) }) { v =>
+            if left > 0 { v.spacer(tui.Sizing.fixed(left.to_u16()), .Fill) }
+            stafr.editor(mut v, "code", mut a.editor, width - left, rows)
+        }
         if covered > 0 { v.spacer(.Fill, tui.Sizing.fixed(1)) }
         if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
         draw_status(mut v, a)
     }
-    if a.question is .None && a.prompt is .None {
-        let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
-        draw_aid(mut v, mut a, height - std.num.min<u64>(height, messages + 1))
+    let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
+    let tree = a.tree_width(width)
+    let above = height - std.num.min<u64>(height, messages + 1)
+    if tree > 0 && above > 0 {
+        let focused = a.tree.focused && a.prompt is .None && a.question is .None
+        draw_tree(mut v, mut a.tree, a.file.path, focused, tree, above)
+    }
+    if a.question is .None && a.prompt is .None && !a.tree.focused {
+        draw_aid(mut v, mut a, above)
     }
     // An overlay takes the focus from the text and gives it back.
     if a.question is .None && !(a.prompt is .None) && height > 0 {
@@ -517,7 +545,8 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
             let mark = if a.modified() { " [modified]" } else { "" }
             // The end of a long path says the most.
             v.text("${a.file.name}$mark", tui.TextOptions { bold: true, width: .Fill, cut: .Left })
-            if a.note != "" { v.text(a.note) }
+            if a.note != "" { v.text(a.note) } else if a.tree.focused { v.text(a.tree.hint(a.file.is_none())) }
+            if a.file.is_none() || a.tree.focused { return }
             if a.check_state != "" { v.text(a.check_state) }
             v.text("Ln $line, Col $column")
         }
@@ -531,7 +560,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     } else if a.prompt is .Rename {
         "Enter: rename, Esc: close"
     } else if a.prompt is .Files || a.prompt is .Places {
-        a.picker.hint(a.file.is_none())
+        a.picker.hint()
     } else if !finding {
         "Enter: go, Esc: close"
     } else if a.entry.is_empty() {

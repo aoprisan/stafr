@@ -101,7 +101,7 @@ What you can call on an `Editor`:
 | Caret | `caret`, `position`, `caret_cell`, `goto`, `goto_line` |
 | Selection | `selection`, `selected_text`, `select`, `select_all`, `cut` |
 | Words | `complete` |
-| Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines` |
+| Lines | `indent`, `unindent`, `toggle_comment`, `move_lines`, `duplicate_lines`, `select_lines`, `delete_lines`, `open_line`, `new_line` |
 | Hiding lines | `toggle_lines`, `hide_blocks`, `hide_lines`, `show_lines`, `show_all_lines`, `is_hidden`, `hidden_count` |
 | Search | `search`, `find`, `find_next`, `find_previous`, `match_count`, `match_number`, `replace_match`, `replace_all`, `goto_bracket` |
 | Errors | `set_problems`, `problem_count`, `problem_here`, `next_problem`, `previous_problem` |
@@ -126,42 +126,72 @@ To add it to your project, for Blood 0.0.23, put this in `package.blood` and run
 
 ## Keys
 
+Most are those of VS Code and Zed. Where a terminal passes Cmd on, it does the same as Ctrl. Keys marked * need a terminal with the Kitty keyboard protocol, such as Ghostty, Kitty, WezTerm or iTerm2, sometimes after turning it on.
+
+**Files**
+
 | Key | Does |
 |---|---|
 | Ctrl-S | Save, then run `blood check` in the background. If the file changed on disk, asks whether to overwrite it or load it. |
-| Ctrl-L | Load the file from disk again. Undo brings your text back. |
-| Ctrl-Q | Quit. Asks first if there are unsaved changes. |
+| Ctrl-P | Find a file in the project by typing parts of its name |
+| Ctrl-Shift-E or Ctrl-E | Go to the project tree, or from there back to the text |
+| Ctrl-B | Show or hide the tree |
 | Ctrl-O | Open another file, or a folder. Tab finishes the name. |
-| Ctrl-T | Find a file in the project by typing parts of its name |
-| F8 or Ctrl-N | Next error. If this file has none, goes to the first one in another file. |
-| Shift-F8 or Ctrl-P | Previous error |
+| Ctrl-N | Start a new file |
+| Alt-L | Load the file from disk again. Undo brings your text back. |
+| Ctrl-Q | Quit. Asks first if there are unsaved changes. |
+
+**Editing**
+
+| Key | Does |
+|---|---|
 | Shift with an arrow, Home, End or Page key | Select |
 | Ctrl-A | Select all |
-| Ctrl-C, Ctrl-X, Ctrl-V | Copy, cut, paste |
-| Ctrl-F | Find, ignoring case. Enter or Down goes to the next match, Shift-Enter or Up to the previous one. |
-| Ctrl-R | Find and replace. Tab moves between the two rows. In the second, Enter replaces the selected match. Ctrl-R again replaces all of them. |
+| Ctrl-L | Select the line. Again adds the next one. |
+| Ctrl-C, Ctrl-X, Ctrl-V | Copy, cut, paste. Without a selection, copies or cuts the line. |
+| Ctrl-Z, Ctrl-Y or Ctrl-Shift-Z* | Undo and redo, a word at a time |
 | Tab, Shift-Tab | Indent or unindent the selected lines. Without a selection, Tab inserts four spaces. |
+| Ctrl-], Ctrl-[* | Indent or unindent the line, or the selected lines |
 | Alt-Up, Alt-Down | Move the line, or the selected lines |
-| Ctrl-D | Duplicate the line, or the selected lines |
-| Ctrl-Space | List what can be written here (`.blood` files). Elsewhere, and where nothing is known, the same as Alt-/. |
-| Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
-| F1 | Say what the name at the caret means (this and the next five: `.blood` files) |
-| F12 or Alt-. | Go to where the name is declared |
-| Alt-, | Go back to where you were before that |
-| Shift-F12 or Alt-? | List where the name is used |
-| F2 or Alt-R | Rename the local at the caret |
-| F4 or Alt-S | List what the project declares, this file first |
+| Shift-Alt-Up, Shift-Alt-Down, Ctrl-D | Copy the line, or the selected lines, up or down. Ctrl-D copies down. |
+| Ctrl-Shift-K* | Delete the line, or the selected lines |
+| Ctrl-Enter*, Ctrl-Shift-Enter* | Start a line below or above |
 | Ctrl-/ | Comment lines out, or back in (`.blood` files) |
-| Ctrl-] | Go to the matching bracket |
-| F9 or Alt-H | Hide the block at the caret under its first line, or the selected lines. Again shows them. |
-| Shift-F9 or Alt-Shift-H | Hide all blocks, or show everything again |
+| Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end. Alt-Backspace deletes the word too. |
+| Alt-/ | Finish the word from words in the file, nearest first. Press again for the next one. |
+
+**Finding and moving**
+
+| Key | Does |
+|---|---|
+| Ctrl-F | Find, ignoring case. Enter or Down goes to the next match, Shift-Enter or Up to the previous one. |
+| F3, Shift-F3 | Next or previous match, also after closing the search |
+| Ctrl-R or Ctrl-H | Find and replace. Tab moves between the two rows. In the second, Enter replaces the selected match. Ctrl-R again replaces all of them. |
 | Ctrl-G | Go to a line, such as `12` or `12:5` |
-| Ctrl-Z, Ctrl-Y | Undo and redo, a word at a time |
+| Ctrl-\ | Go to the matching bracket |
+| F8 or Alt-N | Next error. If this file has none, goes to the first one in another file. |
+| Shift-F8 or Alt-P | Previous error |
 | Home, End | Start or end of the line |
 | Ctrl-Home, Ctrl-End | Start or end of the file |
 | Page Up, Page Down | Move by a screen |
 | Ctrl-Left, Ctrl-Right | Move by a word |
-| Ctrl-W, Ctrl-U, Ctrl-K | Delete the word before the caret, to the start of the line, or to its end |
+| F9 or Alt-H | Hide the block at the caret under its first line, or the selected lines. Again shows them. |
+| Ctrl-Shift-[*, Ctrl-Shift-]* | Only hide, or only show |
+| Shift-F9 or Alt-Shift-H | Hide all blocks, or show everything again |
+
+**Blood code** (`.blood` files)
+
+| Key | Does |
+|---|---|
+| Ctrl-Space | List what can be written here. Elsewhere, and where nothing is known, the same as Alt-/. |
+| F1 | Say what the name at the caret means |
+| F12 or Alt-. | Go to where the name is declared |
+| Alt-, or Ctrl--* | Go back to where you were before that |
+| Shift-F12 or Alt-? | List where the name is used |
+| F2 or Alt-R | Rename the local at the caret |
+| Ctrl-T, F4 or Alt-S | List what the project declares, this file first. Ctrl-Shift-O* too. |
+
+These differ from VS Code and Zed: Ctrl-D copies the line, because there is only one caret, and Ctrl-W deletes a word, because there are no tabs. Many terminals send Ctrl-H for Backspace, so Ctrl-R is the safer one.
 
 Copying uses the terminal's clipboard (OSC 52), which also works over SSH. Not every terminal allows it, and tmux needs `set -g allow-passthrough on`. Ctrl-V pastes what you last copied in `stafr`. For text from other programs, use your terminal's own paste key.
 
@@ -177,11 +207,21 @@ The answers come from [auga](https://github.com/aoprisan/auga), which is built i
 
 ## Projects
 
-`stafr FOLDER` lists the files in a folder, and `stafr` alone those in the current one. Type parts of a name, such as `edapp` for `editor/app.blood`, and press Enter to open the first match. Ctrl-O opens any other path. Ctrl-T brings the list back.
+`stafr FOLDER` shows the tree of a folder, and `stafr` alone that of the current one.
 
-If you started with a file instead, Ctrl-T lists the Blood workspace or package around it, or else its Git repository, or else its folder.
+| Key in the tree | Does |
+|---|---|
+| Up, Down, Page Up, Page Down, Home, End | Move |
+| Right, Left | Open or close the folder. In an open one, Right goes to what is in it. Elsewhere, Left goes to the folder around. |
+| Enter | Open the file, or open or close the folder |
+| Letters | Find a file by parts of its name, such as `edapp` for `editor/app.blood`. Enter opens the first match. |
+| Esc | Back to the text |
 
-The list leaves out hidden files and those that Git ignores, and stops at 20,000 files. One file is open at a time.
+The tree stays next to the text, with the open file in bold, until Ctrl-B hides it. In a terminal narrower than 64 columns it covers the text while you use it. It reads the folder again each time you go to it.
+
+If you started with a file instead, the tree and Ctrl-P show the Blood workspace or package around it, or else its Git repository, or else its folder. Ctrl-O with a folder changes the project.
+
+Both leave out hidden files and those that Git ignores, and stop at 20,000 files. One file is open at a time.
 
 ## Unsaved text
 

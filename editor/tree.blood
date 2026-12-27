@@ -1,0 +1,283 @@
+/// The folders and files of the project as a tree, to the left of the text.
+namespace editor
+
+/// One folder or file below the root.
+pub struct Node {
+    /// From the root.
+    pub path: str
+    pub is_folder: bool
+}
+
+pub struct Tree {
+    /// Whether it is on the screen, and whether keys go to it.
+    pub shown: bool = false
+    pub focused: bool = false
+    /// The full path of the folder at the top, or "" before the first read.
+    pub root: str = ""
+    /// Everything below it, each folder right before what is in it.
+    pub nodes: Vec<Node> = []
+    priv cut_short: bool = false
+    /// Paths of the folders that show what is in them.
+    priv open: Set<str> = Set.new()
+    /// Indices of the nodes that are in open folders only.
+    pub rows: Vec<u64> = []
+    /// The chosen one, as an index into `rows`, and the first one on screen.
+    pub chosen: u64 = 0
+    priv top: u64 = 0
+    /// Rows on screen when last drawn.
+    priv page: u64 = 1
+}
+
+/// Cells for the tree next to the text, and the least the text needs beside it.
+const TREE_LEAST: u64 = 24
+const TREE_MOST: u64 = 40
+const TEXT_LEAST: u64 = 40
+
+/// Puts folders first and what is in a folder right after it. Case only decides between equal names.
+priv fn sort_key(path: str, is_folder: bool) -> str {
+    let out = ""
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        out.push(if i + 1 < parts.len() || is_folder { "\u{1}" } else { "\u{2}" })
+        out.push("${std.text.lower(parts[i])}\u{0}${parts[i]}\u{0}")
+    }
+    out
+}
+
+/// Everything below a folder in the order of the tree.
+priv fn nodes_of(found: Picker) -> Vec<Node> {
+    let keyed: Vec<(str, Node)> = []
+    for f in found.folders { keyed.push((sort_key(f, true), Node { path: f.clone(), is_folder: true })) }
+    for f in found.files { keyed.push((sort_key(f, false), Node { path: f.clone(), is_folder: false })) }
+    keyed.sort_by { a, b => a.0.cmp(b.0) }
+    [k.1.clone() for k in keyed]
+}
+
+/// Reads the folder `root` again, or another one. The same folders stay open and the same node chosen.
+priv fn Tree.read(mut t: Tree, root: str) needs { std.sys.Fs } {
+    let chosen = t.chosen_path()
+    if t.root != root { t.open.clear(); t.root = root.clone() }
+    let found = list_files(root)
+    t.cut_short = found.cut_short
+    t.nodes = nodes_of(found)
+    t.lay_out(chosen)
+}
+
+/// Finds out which nodes show, and chooses the one at `chosen`, or else the closest folder around it.
+pub fn Tree.lay_out(mut t: Tree, chosen: str) {
+    t.rows.clear()
+    t.chosen = 0
+    let closed: Option<str> = .None
+    for i in 0..t.nodes.len() {
+        let node: view Node = t.nodes[i]
+        if closed is .Some(c) && node.path.starts_with(c) { continue }
+        closed = if node.is_folder && !t.open.contains(node.path) { .Some("${node.path}/") } else { .None }
+        if node.path == chosen || (node.is_folder && chosen.starts_with("${node.path}/")) { t.chosen = t.rows.len() }
+        t.rows.push(i)
+    }
+}
+
+priv fn Tree.chosen_path(t: Tree) -> str {
+    if t.chosen < t.rows.len() { t.nodes[t.rows[t.chosen]].path.clone() } else { "" }
+}
+
+/// `path` from the root, or "" if it isn't below that.
+priv fn Tree.below_root(t: Tree, path: str) -> str {
+    let base = if t.root.ends_with("/") { t.root.clone() } else { "${t.root}/" }
+    if t.root != "" && path.starts_with(base) { path[base.len()..path.len()].clone() } else { "" }
+}
+
+/// Opens the folders around a file and chooses it. Leaves the tree alone if the file isn't in it.
+priv fn Tree.reveal(mut t: Tree, file: str) {
+    let path = t.below_root(file)
+    if path == "" || !t.has(path) { return }
+    for i in 0..path.len() { if path.byte(i) == '/' { let _ = t.open.insert(path[0..i].clone()) } }
+    t.lay_out(path)
+}
+
+priv fn Tree.has(t: Tree, path: str) -> bool {
+    for n in t.nodes { if n.path == path { return true } }
+    false
+}
+
+/// Opens or closes the chosen folder.
+priv fn Tree.set_open(mut t: Tree, open: bool) {
+    let path = t.chosen_path()
+    if open { let _ = t.open.insert(path.clone()) } else { let _ = t.open.remove(path) }
+    t.lay_out(path)
+}
+
+/// Moves the choice, stopping at both ends.
+priv fn Tree.step(mut t: Tree, by: u64, down: bool) {
+    if t.rows.len() == 0 { return }
+    t.chosen = if down { std.num.min<u64>(t.chosen + by, t.rows.len() - 1) } else if t.chosen > by { t.chosen - by } else { 0 }
+}
+
+/// Shows the tree with the open file chosen, and sends the keys there.
+priv fn show_tree(mut a: App) needs { std.sys.Fs } {
+    // Files may have come and gone since the last time.
+    let root = a.project.clone() ?? project_of(a.file.path)
+    a.tree.read(root)
+    a.tree.reveal(a.file.path)
+    a.tree.shown = true
+    a.tree.focused = true
+    forget_aid(mut a)
+}
+
+/// Sends the keys back to the text. Without a file there is none, so the tree keeps them.
+priv fn leave_tree(mut a: App) {
+    if a.file.is_none() { a.note = "Ctrl-Q quits" } else { a.tree.focused = false }
+}
+
+/// Chooses the open file after it changed, or was written for the first time.
+priv fn follow_file(mut a: App) needs { std.sys.Fs } {
+    if !a.tree.shown { return }
+    let root = a.project.clone() ?? project_of(a.file.path)
+    if root != a.tree.root || !a.tree.has(a.tree.below_root(a.file.path)) { a.tree.read(root) }
+    a.tree.reveal(a.file.path)
+}
+
+/// The keys that show, hide and leave the tree. Returns false for any other.
+priv fn on_tree_toggle(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    if (key.mods & ~terminal.MOD_SHIFT) != terminal.MOD_CTRL { return false }
+    // Many terminals can't tell Ctrl-Shift-E from Ctrl-E.
+    if key.code == 'e' || key.code == 'E' {
+        if a.tree.focused { leave_tree(mut a) } else { show_tree(mut a) }
+        return true
+    }
+    if key.code != 'b' || key.mods != terminal.MOD_CTRL { return false }
+    if a.tree.shown {
+        leave_tree(mut a)
+        a.tree.shown = a.tree.focused
+    } else {
+        show_tree(mut a)
+    }
+    true
+}
+
+/// Handles a key while the tree has them. Returns false for one that works as usual.
+priv fn on_tree_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let ctrl = key.mods == terminal.MOD_CTRL
+    if ctrl && (key.code == 'q' || key.code == 'o' || key.code == 'n' || key.code == 'p') { return false }
+    if ctrl && key.code == 's' { return a.file.is_none() }
+    if key.mods == 0 && on_plain_key(mut a, key.code) { return true }
+    // Letters look for a file by its name.
+    if (key.mods & ~terminal.MOD_SHIFT) == 0 && key.code > ' ' && !(key.code >= 0xE000 && key.code <= 0xF8FF) && !terminal.is_term_hazard(key.code) {
+        pick_from_project(mut a)
+        let _ = a.entry.handle_key(key)
+        a.find()
+        return true
+    }
+    if a.file.is_none() { if ctrl && key.code == 'c' { a.note = "Ctrl-Q quits" }; return true }
+    if !goes_somewhere(key) { return true }
+    a.tree.focused = false
+    false
+}
+
+/// Whether the key searches or goes to a place in the text. Others would change or select text that
+/// nobody is looking at.
+priv fn goes_somewhere(key: tui.KeyEvent) -> bool {
+    let code = key.code
+    if key.mods == terminal.MOD_CTRL { return code == 'f' || code == 'g' || code == 't' || code == '-' }
+    if key.mods == terminal.MOD_ALT { return code == 'n' || code == 'p' || code == 's' || code == ',' }
+    if key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) { return code == 'o' }
+    // F3, F4 and F8.
+    let f1 = terminal.KEY_F1
+    (key.mods & ~terminal.MOD_SHIFT) == 0 && (code == f1 + 2 || code == f1 + 3 || code == f1 + 7)
+}
+
+priv fn on_plain_key(mut a: App, code: u32) -> bool needs { std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_TAB { leave_tree(mut a); return true }
+    let page = a.tree.page
+    let all = a.tree.rows.len()
+    if code == terminal.KEY_DOWN { a.tree.step(1, true); return true }
+    if code == terminal.KEY_UP { a.tree.step(1, false); return true }
+    if code == terminal.KEY_PAGE_DOWN { a.tree.step(page, true); return true }
+    if code == terminal.KEY_PAGE_UP { a.tree.step(page, false); return true }
+    if code == terminal.KEY_HOME { a.tree.step(all, false); return true }
+    if code == terminal.KEY_END { a.tree.step(all, true); return true }
+    if all == 0 { return code == terminal.KEY_ENTER }
+    let node = a.tree.nodes[a.tree.rows[a.tree.chosen]].clone()
+    let is_open = node.is_folder && a.tree.open.contains(node.path)
+    if code == terminal.KEY_RIGHT {
+        if is_open {
+            // To the first one in it, if it isn't empty.
+            let next = a.tree.chosen + 1
+            if next < all && a.tree.nodes[a.tree.rows[next]].path.starts_with("${node.path}/") { a.tree.chosen = next }
+        } else if node.is_folder {
+            a.tree.set_open(true)
+        }
+        return true
+    }
+    if code == terminal.KEY_LEFT {
+        if is_open { a.tree.set_open(false); return true }
+        let up = std.path.parent(node.path) ?? ""
+        if up != "" { a.tree.lay_out(up) }
+        return true
+    }
+    if code != terminal.KEY_ENTER && code != ' ' { return false }
+    if node.is_folder { a.tree.set_open(!is_open); return true }
+    if code == ' ' { return true }
+    let path = std.path.join(a.tree.root, node.path)
+    if path == a.file.path { a.tree.focused = false; return true }
+    go_to(mut a, Place { path: from_here(path) })
+    true
+}
+
+/// Cells that the tree takes: next to the text, or all of them where there is no text or no room.
+pub fn App.tree_width(a: App, width: u64) -> u64 {
+    if a.file.is_none() { return width }
+    if !a.tree.shown { return 0 }
+    if width < TREE_LEAST + TEXT_LEAST { return if a.tree.focused { width } else { 0 } }
+    std.num.max<u64>(TREE_LEAST, std.num.min<u64>(width / 4, TREE_MOST))
+}
+
+/// Those next to the text only, which is where it starts.
+pub fn App.tree_beside(a: App, width: u64) -> u64 {
+    let tree = a.tree_width(width)
+    if tree < width { tree } else { 0 }
+}
+
+/// What the status bar says while the tree has the keys.
+pub fn Tree.hint(t: Tree, first: bool) -> str {
+    if t.rows.len() == 0 { return "No files here, Ctrl-O: other path" }
+    if first { "Arrows, Enter: open, type to find, Ctrl-O: other path" } else { "Arrows, Enter: open, type to find, Esc: back" }
+}
+
+/// Draws the tree over the `width` by `height` cells at the top left, with the path `file` standing
+/// out. `focused` is whether keys go to it now.
+priv fn draw_tree(mut v: tui.View<Msg>, mut t: Tree, file: str, focused: bool, width: u64, height: u64) {
+    let palette = stafr.palette_for<Msg>(v)
+    let here = t.below_root(file)
+    t.page = std.num.max<u64>(height, 2) - 1
+    if t.chosen < t.top { t.top = t.chosen }
+    if t.chosen >= t.top + t.page { t.top = t.chosen + 1 - t.page }
+    // Without empty rows at the end while there is more above.
+    t.top = std.num.min<u64>(t.top, t.rows.len() - std.num.min<u64>(t.rows.len(), t.page))
+    v.overlay("tree", tui.Overlay {
+        background: v.theme().raised,
+        width: tui.Sizing.fixed(width.to_u16()),
+        height: tui.Sizing.fixed(height.to_u16()),
+        anchor: .Absolute,
+        backdrop: false,
+        focusable: focused,
+        trap_focus: focused,
+    }) { v =>
+        let line = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }
+        v.row(line) { v =>
+            let name = std.path.file_name(t.root) ?? t.root
+            v.text_untrusted(if t.cut_short { "$name (not all files)" } else { name }, tui.TextOptions { bold: true, width: .Fill })
+        }
+        for i in t.top..std.num.min<u64>(t.top + t.page, t.rows.len()) {
+            let node: view Node = t.nodes[t.rows[i]]
+            let mark = if !node.is_folder { "  " } else if t.open.contains(node.path) { "▾ " } else { "▸ " }
+            let chosen = i == t.chosen && focused
+            let name = std.path.file_name(node.path) ?? node.path
+            let depth = std.text.count(node.path, "/")
+            let colour = if node.is_folder && !chosen { palette.function } else { tui.Color.default() }
+            v.row(tui.Box { background: if chosen { palette.selection } else { tui.Color.default() }, ..line }) { v =>
+                v.text_untrusted("${std.text.repeat("  ", depth)}$mark$name", tui.TextOptions { foreground: colour, bold: node.path == here, width: .Fill })
+            }
+        }
+    }
+}

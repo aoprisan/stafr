@@ -85,13 +85,13 @@ priv fn on_aid_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
     let alt_shift = key.mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)
     if key.code == f1 && key.mods == 0 { ask_by_key(mut a, .Meaning); return true }
     // The signs that Emacs uses. Terminals differ in how they send Alt-?.
-    if (key.code == f1 + 11 && key.mods == terminal.MOD_SHIFT) || ((alt || alt_shift) && key.code == '?') || (alt_shift && key.code == '/') {
+    if (key.code == f1 + 11 && (key.mods == terminal.MOD_SHIFT || alt_shift)) || ((alt || alt_shift) && key.code == '?') || (alt_shift && key.code == '/') {
         ask_by_key(mut a, .Uses)
         return true
     }
     if (key.code == f1 + 11 && key.mods == 0) || (alt && key.code == '.') { ask_by_key(mut a, .Declaration); return true }
-    if alt && key.code == ',' { go_back(mut a); return true }
-    if (key.code == f1 + 3 && key.mods == 0) || (alt && key.code == 's') { ask_by_key(mut a, .Symbols); return true }
+    if (alt && key.code == ',') || (key.mods == terminal.MOD_CTRL && key.code == '-') { go_back(mut a); return true }
+    if (key.code == f1 + 3 && key.mods == 0) || (alt && key.code == 's') || (key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) && key.code == 'o') { ask_by_key(mut a, .Symbols); return true }
     if (key.code == f1 + 1 && key.mods == 0) || (alt && key.code == 'r') { ask_by_key(mut a, .CanRename); return true }
     if key.mods == terminal.MOD_CTRL && key.code == ' ' && knows_code(a) { ask_words(mut a, true); return true }
     false
@@ -237,6 +237,7 @@ priv fn jump(mut a: App, to: Place) needs { std.sys.Fs } {
     if a.aid.back.len() == MOST_BACK { a.aid.back = a.aid.back[1..MOST_BACK].to_vec() }
     a.aid.back.push(here(a))
     a.aid.call = .None
+    a.tree.focused = false
     visit(mut a, to)
 }
 
@@ -298,7 +299,8 @@ priv fn beside_caret(mut v: tui.View<Msg>, key: str, a: App, column: u64, width:
     let fits_under = row + 1 + rows <= room
     let y = if rows <= row && (above || !fits_under) { row - rows } else { row + 1 }
     let full = v.width().to_u64()
-    let x = std.num.min<u64>(column, full - std.num.min<u64>(width, full))
+    // The text may start next to the tree.
+    let x = std.num.min<u64>(a.tree_beside(full) + column, full - std.num.min<u64>(width, full))
     v.overlay(key, tui.Overlay {
         background: v.theme().overlay,
         width: tui.Sizing.fixed(width.to_u16()),

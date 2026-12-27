@@ -1,0 +1,109 @@
+/// Keys as other editors name them. This turns the ones that differ between terminals into one form.
+namespace editor
+
+/// A key as the rest of the program expects it: `c` for Cmd-C where the terminal passes it on, and a
+/// small letter or the unshifted sign with Ctrl, with Shift only as a modifier.
+priv fn usual(key: tui.KeyEvent) -> tui.KeyEvent {
+    let out = key
+    if (key.mods & terminal.MOD_SUPER) != 0 {
+        out = from_cmd(key)
+    }
+    if (out.mods & terminal.MOD_CTRL) != 0 {
+        if out.code >= 'A' && out.code <= 'Z' { out.code += 32; out.mods |= terminal.MOD_SHIFT }
+        let plain = match out.code { '{' => '[', '}' => ']', '|' => '\\', _ => out.code }
+        if plain != out.code { out.code = plain; out.mods |= terminal.MOD_SHIFT }
+    }
+    // Ctrl-W, but not Ctrl-H: many terminals send that for one of these.
+    if out.code == terminal.KEY_BACKSPACE && (out.mods == terminal.MOD_CTRL || out.mods == terminal.MOD_ALT) {
+        out = tui.KeyEvent { code: 'w', mods: terminal.MOD_CTRL, kind: out.kind }
+    }
+    out
+}
+
+/// Cmd does what Ctrl does, apart from the keys that move or delete on a Mac.
+priv fn from_cmd(key: tui.KeyEvent) -> tui.KeyEvent {
+    let rest = key.mods & ~terminal.MOD_SUPER
+    let ctrl = rest | terminal.MOD_CTRL
+    if key.code == terminal.KEY_LEFT { return tui.KeyEvent { code: terminal.KEY_HOME, mods: rest, kind: key.kind } }
+    if key.code == terminal.KEY_RIGHT { return tui.KeyEvent { code: terminal.KEY_END, mods: rest, kind: key.kind } }
+    if key.code == terminal.KEY_UP { return tui.KeyEvent { code: terminal.KEY_HOME, mods: ctrl, kind: key.kind } }
+    if key.code == terminal.KEY_DOWN { return tui.KeyEvent { code: terminal.KEY_END, mods: ctrl, kind: key.kind } }
+    if key.code == terminal.KEY_BACKSPACE { return tui.KeyEvent { code: 'u', mods: ctrl, kind: key.kind } }
+    if key.code == 'g' || key.code == 'G' {
+        let shift = if key.code == 'G' { terminal.MOD_SHIFT } else { rest & terminal.MOD_SHIFT }
+        return tui.KeyEvent { code: terminal.KEY_F1 + 2, mods: shift, kind: key.kind }
+    }
+    tui.KeyEvent { code: key.code, mods: ctrl, kind: key.kind }
+}
+
+/// Handles the keys that change or select whole lines. Returns false for any other.
+priv fn on_line_key(mut a: App, key: tui.KeyEvent) -> bool {
+    let ctrl = key.mods == terminal.MOD_CTRL
+    let ctrl_shift = key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    let copies = (key.mods & ~terminal.MOD_CTRL) == (terminal.MOD_ALT | terminal.MOD_SHIFT)
+    if ctrl && key.code == 'l' {
+        a.editor.select_lines()
+    } else if ctrl_shift && key.code == 'k' {
+        a.editor.delete_lines()
+    } else if ctrl && key.code == ']' {
+        a.editor.indent()
+    } else if ctrl && key.code == '[' {
+        a.editor.unindent()
+    } else if (ctrl || ctrl_shift) && key.code == terminal.KEY_ENTER {
+        a.editor.open_line(ctrl_shift)
+    } else if copies && key.code == terminal.KEY_DOWN {
+        a.editor.duplicate_lines()
+    } else if copies && key.code == terminal.KEY_UP {
+        // The caret stays with the upper one.
+        let caret = a.editor.caret()
+        let other = if a.editor.selection() is .Some(s) { if s.start == caret { s.end } else { s.start } } else { caret }
+        a.editor.duplicate_lines()
+        a.editor.select(other, caret)
+    } else {
+        return false
+    }
+    true
+}
+
+/// Copies or cuts the selection, or else the whole line.
+priv fn copy_or_cut(mut a: App, cuts: bool) {
+    let text = a.editor.selected_text()
+    let line = text == ""
+    if line {
+        let caret = a.editor.caret()
+        a.editor.select_lines()
+        text = a.editor.selected_text()
+        a.editor.goto(caret)
+        // The last line has no line break of its own.
+        if !text.ends_with("\n") { text.push("\n") }
+        if cuts { a.editor.delete_lines() }
+    } else if cuts {
+        let _ = a.editor.cut()
+    }
+    // Ctrl-C ends most programs, but not this one.
+    a.note = if !line { if cuts { "Cut" } else { "Copied" } } else if cuts { "Cut the line" } else { "Copied the line. Ctrl-Q quits" }
+    a.copied_line = line
+    a.copied = text.clone()
+    a.to_clipboard = .Some(move text)
+}
+
+/// Puts back what was copied last. A whole line goes above the caret's.
+priv fn paste_copied(mut a: App) {
+    let text = a.copied.clone()
+    if !a.copied_line || a.editor.selection() is .Some(_) { a.editor.paste(std.bytes.of_str(text)); return }
+    let (line, column) = a.editor.position()
+    a.editor.goto_line(line)
+    a.editor.insert(text)
+    a.editor.goto_line(line + std.text.count(text, "\n"), column)
+}
+
+/// Goes to the next or previous match of what was searched last.
+priv fn find_again(mut a: App, back: bool) {
+    if a.last_find == "" { a.note = "Nothing to find yet. Ctrl-F finds"; return }
+    let query = a.last_find.clone()
+    a.prompt = .Find { from: a.editor.caret(), replace: false }
+    a.in_with = false
+    a.entry = tui.TextInputState.single_line().with_text(query.clone())
+    a.editor.search(query)
+    let _ = if back { a.editor.find_previous() } else { a.editor.find_next() }
+}

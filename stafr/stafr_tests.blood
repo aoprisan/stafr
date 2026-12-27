@@ -989,3 +989,30 @@ test "tells which cell the caret is in" {
     r.draw()
     assert r.e.caret_cell() == r.cursor()
 }
+
+test "selects, deletes and opens lines" {
+    let e = Editor.new("a {\n  ț\n}\n🛒", Plain {})
+    let _ = e.toggle_lines()
+    // What is hidden goes along.
+    e.select_lines()
+    assert e.selected_text() == "a {\n  ț\n"
+    e.goto(0)
+    let _ = e.show_all_lines()
+    e.goto(e.text().len())
+    e.delete_lines()
+    assert e.text() == "a {\n  ț\n}" && e.position() == (3, 2)
+    e.goto_line(2, 3)
+    e.open_line(true)
+    e.insert("x")
+    assert e.text() == "a {\n  x\n  ț\n}"
+    e.goto(0)
+    e.open_line()
+    e.insert("y")
+    assert e.text() == "a {\n    y\n  x\n  ț\n}"
+    e.select_all()
+    e.delete_lines()
+    assert e.text() == "" && e.line_count() == 1
+    e.delete_lines()
+    e.select_lines()
+    assert e.selected_text() == ""
+}

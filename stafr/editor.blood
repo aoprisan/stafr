@@ -360,7 +360,7 @@ priv fn Editor.move_to_row<H: Highlighter>(mut e: Editor<H>, row: u64) {
 }
 
 /// Starts a line with the same indent, and one step more after an opening bracket.
-priv fn Editor.new_line<H: Highlighter>(mut e: Editor<H>) {
+pub fn Editor.new_line<H: Highlighter>(mut e: Editor<H>) {
     let at = if e.selection() is .Some(s) { s.start } else { e.caret() }
     let from = e.starts[row_of(e.starts, at)]
     let code = from

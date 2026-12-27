@@ -467,8 +467,6 @@ test "copies, cuts and pastes" {
     provide { std.sys.MemFs } {
         put("/a", "șț🛒")?
         let r = open_rig("/a")?
-        r.send(CTRL_X)
-        assert shows(r, "Nothing is selected") && r.app.to_clipboard is .None
         r.send("$SHIFT_RIGHT$SHIFT_RIGHT")
         r.send(CTRL_C)
         assert shows(r, "Copied") && r.app.to_clipboard.take() == .Some("șț") && r.app.editor.text() == "șț🛒"
@@ -543,7 +541,7 @@ test "goes to a line" {
 
 const CTRL_R: str = "\u{12}"
 const CTRL_SLASH: str = "\u{1f}"
-const CTRL_BRACKET: str = "\u{1d}"
+const CTRL_BACKSLASH: str = "\u{1c}"
 const TAB: str = "\t"
 
 test "replaces from the prompt" {
@@ -582,10 +580,10 @@ test "comments lines and follows brackets" {
         r.send("\u{1b}[47;5u")
         assert r.app.editor.text() == "f(ț)"
         r.app.editor.goto(1)
-        r.send(CTRL_BRACKET)
+        r.send(CTRL_BACKSLASH)
         assert r.app.editor.position() == (1, 4)
         r.app.editor.goto(0)
-        r.send(CTRL_BRACKET)
+        r.send(CTRL_BACKSLASH)
         assert shows(r, "No matching bracket")
         put("/a.txt", "x")?
         let r = open_rig("/a.txt")?
@@ -619,7 +617,7 @@ test "Ctrl-Space finishes a word" {
     }
 }
 
-const CTRL_L: str = "\u{c}"
+const ALT_L: str = "\u{1b}l"
 const CTRL_Z: str = "\u{1a}"
 
 test "loads the version on disk instead of overwriting it" {
@@ -640,21 +638,21 @@ test "loads the version on disk instead of overwriting it" {
     }
 }
 
-test "Ctrl-L loads the file again" {
+test "Alt-L loads the file again" {
     provide { std.sys.MemFs } {
         put("/a", "unu")?
         let r = open_rig("/a")?
-        r.send(CTRL_L)
+        r.send(ALT_L)
         assert shows(r, "Same as on disk") && r.app.editor.text() == "unu"
         put("/a", "doi")?
-        r.send(CTRL_L)
+        r.send(ALT_L)
         assert r.app.editor.text() == "doi" && !r.app.modified()
         // A file that is gone or unreadable leaves the text alone.
         std.sys.Fs.write("/a", [0xff])?
-        r.send(CTRL_L)
+        r.send(ALT_L)
         assert shows(r, "Not loaded") && r.app.editor.text() == "doi"
         std.sys.Fs.remove("/a")?
-        r.send(CTRL_L)
+        r.send(ALT_L)
         assert shows(r, "There is no file on disk") && r.app.editor.text() == "doi"
         // R answers nothing but the question about the disk.
         r.send("x$CTRL_Q")
@@ -769,7 +767,7 @@ test "goes on to an error in another file, and checks that one" {
     }
 }
 
-const CTRL_T: str = "\u{14}"
+const CTRL_P: str = "\u{10}"
 const DOWN: str = "\u{1b}[B"
 
 /// A project with a hidden file and one that Git ignores.
@@ -795,13 +793,16 @@ test "opens a folder and a file in it" {
     provide { std.sys.MemFs } {
         put_project()?
         let r = folder_rig("/p/")?
-        assert r.app.picker.files == ["src/main.blood", "src/țară 🛒.md", "workspace.blood"]
-        assert r.term.row(0) == " src/main.blood" && r.term.row(1) == " src/țară 🛒.md"
-        assert r.bar().starts_with(" File:") && shows(r, "1 of 3") && shows(r, "Ctrl-O: other path")
+        assert r.term.row(0) == " p" && r.term.row(1) == " ▸ gol" && r.term.row(2) == " ▸ src" && r.term.row(3) == "   workspace.blood"
+        assert r.term.row(4) == "" && shows(r, "type to find") && shows(r, "Ctrl-O: other path")
         // There is nothing to save, close or type into.
         r.send("$CTRL_S$ESC")
-        assert !r.quit && r.app.prompt is .Files && !r.app.modified()
-        r.send("ȚAR")
+        assert !r.quit && r.app.tree.focused && !r.app.modified() && shows(r, "Ctrl-Q quits")
+        // Typing looks for a file by its name.
+        r.send("Ț")
+        assert r.app.picker.files == ["src/main.blood", "src/țară 🛒.md", "workspace.blood"]
+        assert r.bar().starts_with(" File: Ț")
+        r.send("AR")
         assert shows(r, "No matches")
         r.send("\u{15}țar")
         assert r.term.row(0) == " src/țară 🛒.md" && shows(r, "1 of 1")
@@ -810,7 +811,7 @@ test "opens a folder and a file in it" {
         // The keys go to the text now.
         r.send("a$CTRL_S")
         assert disk("/p/src/țară 🛒.md")? == "aț"
-        r.send("$CTRL_T$DOWN$DOWN$DOWN$DOWN")
+        r.send("$CTRL_P$DOWN$DOWN$DOWN$DOWN")
         assert shows(r, "3 of 3")
         r.send("\r")
         assert r.app.file.path == "/p/workspace.blood" && r.app.request is .Some(_)
@@ -826,7 +827,7 @@ test "quits without having opened a file" {
     }
 }
 
-test "stays in the file list until a file opens" {
+test "stays in the tree until a file opens" {
     provide { std.sys.MemFs } {
         put_project()?
         std.sys.Fs.write("/p/raw", [0xff])?
@@ -836,11 +837,11 @@ test "stays in the file list until a file opens" {
         r.send(CTRL_O)
         assert r.bar().starts_with(" Open:")
         r.send("/x$ESC")
-        assert r.app.prompt is .Files && r.app.entry.is_empty() && shows(r, "1 of 4")
+        assert r.app.prompt is .None && r.app.tree.focused && r.term.row(1) == " ▸ gol"
         r.send("$CTRL_O/p/gol\r")
         assert shows(r, "No files here") && r.app.project == .Some("/p/gol")
-        r.send("\r")
-        assert r.app.prompt is .Files
+        r.send("\r$ESC")
+        assert r.app.tree.focused
         r.send("$CTRL_O/p/nou.md\r")
         assert r.app.file.path == "/p/nou.md" && r.app.prompt is .None && shows(r, "New file")
         // A folder that isn't there can't be opened.
@@ -848,29 +849,29 @@ test "stays in the file list until a file opens" {
     }
 }
 
-test "Ctrl-T finds files in the project around the file" {
+test "Ctrl-P finds files in the project around the file" {
     provide { std.sys.MemFs } {
         put_project()?
         put("/other", "")?
         let r = open_rig("/p/src/main.blood")?
         r.app.editor.goto(3)
-        r.send("x$CTRL_T")
+        r.send("x$CTRL_P")
         assert shows(r, "1 of 3") && r.app.project is .None
         // The file that is open keeps its changes and caret.
         r.send("main\r")
         assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}" && r.app.editor.caret() == 4
-        r.send("$CTRL_T$ESC")
+        r.send("$CTRL_P$ESC")
         assert r.app.prompt is .None && r.app.editor.text() == "fn xmain() {}"
         // Another one asks about them first.
-        r.send("${CTRL_T}work\r")
+        r.send("${CTRL_P}work\r")
         assert shows(r, "Save changes before opening") && r.app.file.path == "/p/src/main.blood"
         r.send("y")
         assert r.app.file.path == "/p/workspace.blood" && disk("/p/src/main.blood")? == "fn xmain() {}"
         // A folder opened by hand stays the project.
         r.send("$CTRL_O/p/src\r")
-        assert shows(r, "1 of 2") && r.app.file.path == "/p/workspace.blood"
+        assert r.app.tree.focused && r.app.tree.root == "/p/src" && r.app.file.path == "/p/workspace.blood"
         r.send("$ESC$CTRL_O/other\r")
-        r.send(CTRL_T)
+        r.send(CTRL_P)
         assert shows(r, "1 of 2")
     }
 }
@@ -891,7 +892,7 @@ test "the file list scrolls, and pastes go into its prompt" {
         std.sys.Fs.create_dir("/p")?
         for i in 10..40 { put("/p/f$i", "")? }
         let r = folder_rig("/p")?
-        r.send("\u{1b}[6~")
+        r.send("$CTRL_P\u{1b}[6~")
         assert shows(r, "8 of 30") && r.term.row(6) == " f17"
         r.send("\u{1b}[F")
         for _ in 0..5 { r.send("\u{1b}[6~") }
@@ -900,6 +901,9 @@ test "the file list scrolls, and pastes go into its prompt" {
         assert r.term.row(6) == " f39" && shows(r, "29 of 30")
         r.send("\u{1b}[200~f2\u{1b}[201~")
         assert shows(r, "1 of ") && r.term.row(0) == " f20"
+        // Also when the tree has the keys.
+        r.send("$ESC\u{1b}[200~f3\u{1b}[201~")
+        assert shows(r, "1 of ") && r.term.row(0) == " f30"
     }
 }
 
@@ -911,7 +915,7 @@ fn follows_links(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError 
     std.sys.Fs.symlink("d/a", "$dir/link")?
     std.sys.Fs.symlink("lost", "$dir/broken")?
     let r = folder_rig("$dir/folder")?
-    list_files(dir).files == ["d/a", "link"] && r.app.picker.files == ["a"] && is_folder("$dir/folder") && !is_folder("$dir/broken")
+    list_files(dir).files == ["d/a", "link"] && r.app.tree.nodes.len() == 1 && is_folder("$dir/folder") && !is_folder("$dir/broken")
 }
 
 test "lists links to files, and opens a link to a folder" {

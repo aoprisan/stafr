@@ -1,0 +1,145 @@
+/// The project tree.
+namespace editor
+
+const CTRL_B: str = "\u{2}"
+const CTRL_E: str = "\u{5}"
+const LEFT: str = "\u{1b}[D"
+const RIGHT: str = "\u{1b}[C"
+
+fn put_tree() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in ["/p/.git", "/p/a-b", "/p/a/în", "/p/Zid"] { std.sys.Fs.make_dir_all(f)? }
+    for f in ["/p/a/în/țară.md", "/p/a/x 🛒.md", "/p/a-b/y", "/p/Zid/z", "/p/b.blood", "/p/A.md"] { put(f, "ț")? }
+}
+
+fn paths(t: Tree) -> Vec<str> { [t.nodes[i].path.clone() for i in t.rows] }
+
+fn chosen(t: Tree) -> str { t.nodes[t.rows[t.chosen]].path.clone() }
+
+test "folders come first and open in place" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = folder_rig("/p")?
+        assert paths(r.app.tree) == ["a", "a-b", "Zid", "A.md", "b.blood"]
+        r.send(RIGHT)
+        assert paths(r.app.tree) == ["a", "a/în", "a/x 🛒.md", "a-b", "Zid", "A.md", "b.blood"]
+        assert r.term.row(1) == " ▾ a" && r.term.row(2) == "   ▸ în" && r.term.row(3) == "     x 🛒.md"
+        // Right again goes into it, and Left comes back and then closes it.
+        r.send(RIGHT)
+        assert chosen(r.app.tree) == "a/în"
+        r.send("$RIGHT$RIGHT")
+        assert chosen(r.app.tree) == "a/în/țară.md"
+        r.send(LEFT)
+        assert chosen(r.app.tree) == "a/în"
+        r.send("$LEFT$LEFT")
+        assert chosen(r.app.tree) == "a"
+        r.send(LEFT)
+        assert paths(r.app.tree).len() == 5
+        // Enter does both. What was open below stays as it was.
+        r.send("\r")
+        assert paths(r.app.tree).len() == 7
+        r.send("\r")
+        assert paths(r.app.tree).len() == 5
+    }
+}
+
+test "opens a file from the tree, and Esc and Ctrl-E switch between them" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = folder_rig("/p")?
+        r.send("$RIGHT$DOWN$DOWN\r")
+        assert r.app.file.path == "/p/a/x 🛒.md" && !r.app.tree.focused && r.app.tree.shown
+        // The text starts next to the tree.
+        assert r.term.row(0) == " p                       1 ț"
+        r.send("$CTRL_E$DOWN$ESC")
+        assert !r.app.tree.focused && r.app.editor.caret() == 0
+        r.send("x")
+        assert r.app.editor.text() == "xț"
+        // Keys that change the text do nothing to it from the tree.
+        r.send("$CTRL_E$CTRL_X$CTRL_Z \u{1b}[127;5u")
+        assert r.app.editor.text() == "xț" && r.app.tree.focused
+        r.send("$DOWN\r")
+        // Unsaved changes are asked about, and Esc stays.
+        r.send("$DOWN$DOWN$DOWN$DOWN\r")
+        assert r.app.question is .Leave
+        r.send(ESC)
+        assert r.app.tree.focused && r.app.file.path == "/p/a/x 🛒.md"
+        r.send(CTRL_S)
+        assert !r.app.modified() && r.app.tree.focused
+    }
+}
+
+test "the tree follows the open file" {
+    provide { std.sys.MemFs } {
+        put_tree()?
+        let r = open_rig("/p/a/în/țară.md")?
+        assert !r.app.tree.shown && r.term.row(0) == " 1 ț"
+        r.send(CTRL_E)
+        assert chosen(r.app.tree) == "a/în/țară.md" && r.app.tree.root == "/p"
+        // A file found another way is chosen too.
+        r.send("${CTRL_P}zidz\r")
+        assert r.app.file.path == "/p/Zid/z" && chosen(r.app.tree) == "Zid/z"
+        // A new one appears once it is saved.
+        r.send("$CTRL_O/p/a-b/nou\r")
+        assert chosen(r.app.tree) == "Zid/z"
+        r.send("ș$CTRL_S")
+        assert chosen(r.app.tree) == "a-b/nou"
+        // One that is gone goes when the tree is read again.
+        std.sys.Fs.remove("/p/b.blood")?
+        r.send(CTRL_E)
+        let left = paths(r.app.tree)
+        assert left[left.len() - 1] == "A.md"
+        r.send(CTRL_B)
+        assert !r.app.tree.shown && !r.app.tree.focused && r.term.row(0) == " 1 ș"
+        r.send(CTRL_B)
+        assert r.app.tree.shown && r.app.tree.focused
+    }
+}
+
+test "the tree scrolls, and gives way in a narrow terminal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/p")?
+        for i in 10..40 { put("/p/f$i", "")? }
+        let r = folder_rig("/p")?
+        r.send("\u{1b}[6~")
+        assert chosen(r.app.tree) == "f16" && r.term.row(6) == "   f16"
+        r.send("\u{1b}[F")
+        assert chosen(r.app.tree) == "f39" && r.term.row(6) == "   f39"
+        r.send("\u{1b}[H$DOWN\r")
+        assert r.app.file.path == "/p/f11"
+        let narrow = tui.TestApp.new<Msg>(50, 8)
+        let _ = narrow.draw { mut v => r.app.draw(mut v) }
+        assert narrow.row(0) == " 1"
+        r.send(CTRL_E)
+        let _ = narrow.draw { mut v => r.app.draw(mut v) }
+        assert narrow.row(0) == " p" && narrow.row(2) == "   f11"
+    }
+}
+
+test "every file is in the tree once, right below its folder" {
+    verify.property(seed: 7, trials: 100) { mut t =>
+        let found = Picker {}
+        let names = ["a", "A", "a-b", "a b", "ț", "b.c", "🛒"]
+        for _ in 0..t.uint_span(1, 12) {
+            let path = names[t.uint_span(0, 6)].clone()
+            for _ in 0..t.uint_span(0, 3) {
+                if !found.folders.contains(path) { found.folders.push(path.clone()) }
+                path.push("/${names[t.uint_span(0, 6)]}")
+            }
+            if !found.files.contains(path) && !found.folders.contains(path) { found.files.push(path) }
+        }
+        found.files.retain { f => !found.folders.contains(f) }
+        let tree = Tree { nodes: nodes_of(found) }
+        for f in found.folders { let _ = tree.open.insert(f.clone()) }
+        tree.lay_out("")
+        let held = tree.rows.len() == found.files.len() + found.folders.len()
+        // Between a node and its folder there is only what is in that folder.
+        for i in 0..tree.nodes.len() {
+            let up = std.path.parent(tree.nodes[i].path) ?? ""
+            if up == "" { continue }
+            let at = i
+            while at > 0 && tree.nodes[at - 1].path.starts_with("$up/") { at -= 1 }
+            if at == 0 || tree.nodes[at - 1].path != up { held = false }
+        }
+        held
+    }
+}

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+**The editor**
+- Shows the project as a tree next to the text. `stafr` with a folder, or alone, starts there. Ctrl-Shift-E or Ctrl-E goes to it and back, and Ctrl-B hides it.
+- Uses the keys of VS Code and Zed. These have changed:
+
+| Now | Before | Does |
+|---|---|---|
+| Ctrl-P | Ctrl-T | Find a file |
+| Alt-P, or Shift-F8 as before | Ctrl-P | Previous error |
+| Alt-N, or F8 as before | Ctrl-N | Next error |
+| Ctrl-\ | Ctrl-] | Go to the matching bracket |
+| Alt-L | Ctrl-L | Load the file from disk again |
+
+- New meanings: Ctrl-T lists declarations, Ctrl-N starts a new file, Ctrl-L selects the line and Ctrl-] indents.
+- New keys: F3, Shift-Alt-Up and Down, Ctrl-H, Ctrl-Shift-K, Ctrl-Enter and more. The README has them all.
+- Ctrl-C and Ctrl-X without a selection take the whole line.
+
+**The widget**
+- New: `select_lines`, `delete_lines`, `open_line` and `new_line`.
+
 ## 0.4.0
 
 Help with Blood code, and hiding lines. Still for Blood 0.0.23.
