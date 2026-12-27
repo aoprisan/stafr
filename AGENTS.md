@@ -6,7 +6,7 @@ Keep the reusable widget in `stafr/`. Use only public `tui` APIs. Handle file ac
 
 ## Development commands
 
-Use Blood 0.0.23 as pinned in `workspace.blood`. Run `just setup` after cloning or when the lockfile changes.
+Use Blood 0.0.25 as pinned in `workspace.blood`. Run `just setup` after cloning or when the lockfile changes.
 
 - Run `just check`, `just lint`, and `just test` during development.
 - Run `just build` to compile the editor or `just run README.md` to open a file locally.

@@ -75,7 +75,7 @@ It happens with any function that returns a `str`, such as `std.text.replace`, a
 
 ## 9. `RunConfig.tick_ms` does nothing
 
-Found in 0.0.23. `tui.RunConfig` has a public field `tick_ms`, but `pkg/tui/runtime.blood` never reads it, and no event comes from it. A program that wants to do something a second after the last key gets no turn:
+Found in 0.0.23, and still so in 0.0.25. `tui.RunConfig` has a public field `tick_ms`, but `pkg/tui/runtime.blood` never reads it, and no event comes from it. A program that wants to do something a second after the last key gets no turn:
 
 ```blood
 let config = tui.RunConfig { tick_ms: 1000 }
