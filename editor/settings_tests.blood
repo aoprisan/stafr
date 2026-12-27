@@ -1,0 +1,124 @@
+/// The settings, and the list of commands that names their keys.
+namespace editor
+
+const ALT_X: str = "\u{1b}x"
+
+fn set(text: str) -> Settings { match move read_settings(text) { .Ok(s) => move s, .Err(_) => Settings { tab_width: 999 } } }
+
+test "reads settings, and a new file changes nothing" {
+    let s = set(TEMPLATE)
+    assert s.tab_width == 4 && !s.wrap && s.pairs && s.keys.len() == 0 && s.dark.comment == stafr.DARK.comment
+    let s = set("tab_width = 2\nwrap = true\npairs = false\n[dark]\ncomment = \"#FF0080\"\n[light]\nhint = \"#000001\"\n[keys]\n\"alt-q\" = \"quit\"\n\"f7\" = \"none\"\n")
+    assert s.tab_width == 2 && s.wrap && !s.pairs && s.dark.comment == tui.Color.rgb(255, 0, 128) && s.light.hint == tui.Color.rgb(0, 0, 1)
+    assert s.keys.len() == 2 && s.keys[0].1 is .Some(_) && s.keys[1].1 is .None
+}
+
+test "says what is wrong with settings" {
+    for (text, why) in [
+        ("tab_width = 0", "from 1 to 16"), ("tab_width = \"4\"", "a number"), ("wrap = 1", "true or false"), ("lăț = 1", ""), ("tabs = 1", "no setting tabs"),
+        ("[dark]\nblue = \"#000000\"", "no colour blue"), ("[dark]\ncomment = \"#00000g\"", "must be a colour"), ("[dark]\ncomment = \"#țșă\"", "must be a colour"),
+        ("[keys]\n\"alt-q\" = \"ieși\"", "no command ieși"), ("[keys]\n\"q\" = \"quit\"", "q isn't a key"), ("dark = 1", "a table"), ("a =", "line 1"),
+    ] {
+        assert read_settings(text) is .Err(said) && std.text.contains(said, why)
+    }
+}
+
+test "every command has its own name, title and key" {
+    let ids: Vec<str> = []
+    let titles: Vec<str> = []
+    let keys: Vec<tui.KeyEvent> = []
+    for (id, title, key) in COMMANDS {
+        let k = parse_key(key) ?? { assert false; return }
+        for other in keys { assert !same_key(k, other) }
+        assert !ids.contains(id) && !titles.contains(title)
+        ids.push(id.clone())
+        titles.push(title.clone())
+        keys.push(k)
+        // What people read is what they can write.
+        let shown = std.text.replace(show_key(k), " ", "")
+        assert parse_key(shown) is .Some(again) && same_key(again, k)
+    }
+    assert show_key(parse_key("ctrl-shift-k") ?? tui.KeyEvent { code: 0 }) == "Ctrl-Shift-K" && show_key(parse_key("alt--") ?? tui.KeyEvent { code: 0 }) == "Alt--"
+    for bad in ["", "a", "shift-a", "ctrl-", "f0", "f13", "hyper-a", "ctrl-ab"] { assert parse_key(bad) is .None }
+}
+
+test "every command does something" {
+    provide { std.sys.MemFs } {
+        for (id, _, key) in COMMANDS {
+            put("/a.blood", "unu {\n    doi doi\n}\n")?
+            let r = open_rig("/a.blood")?
+            r.app.settings_path = "/set/settings.toml"
+            r.app.editor.goto_line(2, 5)
+            let k = parse_key(key) ?? { assert false; return }
+            // Those need a second key, or something to work on.
+            let later: Vec<str> = ["next-tab", "previous-tab", "last-tab", "indent", "unindent", "paste", "redo", "undo", "test-here", "commands", "delete-word", "finish-word"]
+            if later.contains(id) { continue }
+            let before = (r.app.editor.text().to_owned(), r.app.editor.position(), r.app.editor.caret_count(), r.app.editor.hidden_count())
+            let end = r.app.press(k)
+            let after = (r.app.editor.text().to_owned(), r.app.editor.position(), r.app.editor.caret_count(), r.app.editor.hidden_count())
+            assert end is .Quit || before != after || r.app.note != "" || !(r.app.prompt is .None) || r.app.tree.shown || r.app.panes.len() > 1 || r.app.file.path != "/a.blood" || r.app.ask is .Some(_) || r.app.editor.selection() is .Some(_) || r.app.check_state != ""
+        }
+    }
+}
+
+test "the command list finds a command and does it" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\ndoi\n")?
+        let r = open_rig("/a")?
+        r.send("${ALT_X}delete the line")
+        assert r.app.picker.shown.len() == 1 && std.text.contains(r.term.row(0), "Ctrl-Shift-K")
+        r.send("\r")
+        assert r.app.editor.text() == "doi\n" && r.app.prompt is .None
+        // Ctrl-P twice, for terminals without Alt.
+        r.send("\u{10}\u{10}quit\r")
+        assert r.app.question is .Quit
+        r.send(ESC)
+        r.send("${ALT_X}wrap\r")
+        assert r.app.settings.wrap
+        // A command that opens another prompt.
+        r.send("${ALT_X}go to a line\r2\r")
+        assert r.app.editor.position() == (2, 1)
+    }
+}
+
+test "own keys work, replace others and show in the list" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\ndoi\n")?
+        put("/set.toml", "tab_width = 3\n[keys]\n\"alt-q\" = \"delete-line\"\n\"ctrl-f\" = \"none\"\n\"ctrl-s\" = \"find\"\n")?
+        let r = open_rig("/a")?
+        r.app.settings_path = "/set.toml"
+        r.app.read_settings()
+        r.send("\u{1b}q")
+        assert r.app.editor.text() == "doi\n"
+        r.send("\u{6}")
+        assert r.app.prompt is .None
+        r.send(CTRL_S)
+        assert r.app.prompt is .Find { .. } && disk("/a")? == "unu\ndoi\n"
+        r.send(ESC)
+        r.send("\t")
+        assert r.app.editor.text() == "   doi\n"
+        r.send("${ALT_X}delete the line")
+        assert std.text.contains(r.term.row(0), "Alt-Q")
+        r.send(ESC)
+        // A mistake keeps what was set.
+        put("/set.toml", "tab = 3\n")?
+        r.app.read_settings()
+        assert std.text.contains(r.app.note, "Settings not used") && r.app.settings.tab_width == 3
+    }
+}
+
+test "Ctrl-, opens the settings, and saving them counts at once" {
+    provide { std.sys.MemFs } {
+        put("/a", "x\n")?
+        let r = open_rig("/a")?
+        r.app.settings_path = "/home/.config/stafr/settings.toml"
+        r.send("\u{1b}[44;5u")
+        assert r.app.file.path == "/home/.config/stafr/settings.toml" && r.app.editor.text() == TEMPLATE
+        r.app.editor.set_text("tab_width = 7\n")
+        r.send(CTRL_S)
+        assert r.app.settings.tab_width == 7
+        r.app.editor.set_text("tab_width = 70\n")
+        r.send(CTRL_S)
+        assert r.app.settings.tab_width == 7 && shows(r, "from 1 to 16")
+    }
+}

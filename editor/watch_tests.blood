@@ -1,0 +1,72 @@
+/// Files that change on disk, and places after a file's name.
+namespace editor
+
+test "a file that changed on disk is loaded, unless it has unsaved changes" {
+    provide { std.sys.MemFs } {
+        put("/a", "unu\ndoi\n")?
+        put("/b", "b\n")?
+        let r = open_rig("/a")?
+        r.send("\u{f}/b\r")
+        assert r.app.to_watch() == .Some(["/a", "/b"].to_vec()) && r.app.to_watch() is .None
+        r.app.editor.goto_line(1, 2)
+        put("/a", "zero\nunu\ndoi\n")?
+        put("/b", "ț\nb\n")?
+        let _ = r.app.on_message(.OnDisk { paths: ["/a", "/b"] })
+        r.draw()
+        assert r.app.editor.text() == "ț\nb\n" && !r.app.modified() && shows(r, "2 files changed on disk")
+        r.send("\u{1a}")
+        assert r.app.editor.text() == "b\n"
+        put("/b", "alta\n")?
+        let _ = r.app.on_message(.OnDisk { paths: ["/b"] })
+        r.draw()
+        assert r.app.editor.text() == "b\n" && shows(r, "changed on disk too. Alt-L loads it")
+        r.send("\u{1b}l")
+        assert r.app.editor.text() == "alta\n"
+        // Our own saves and files that are gone are no news.
+        r.send("x$CTRL_S")
+        r.app.note = ""
+        let _ = r.app.on_message(.OnDisk { paths: ["/b"] })
+        std.sys.Fs.remove("/b")?
+        let _ = r.app.on_message(.OnDisk { paths: ["/b"] })
+        assert r.app.note == "" && r.app.editor.text() == "alta\nx"
+    }
+}
+
+test "notices what changes on a real disk" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let file = dir.join("ț")?
+        std.sys.Fs.write(file, [1u8])?
+        let lists = std.sync.Channel.unbounded<Vec<str>>()
+        let got = std.sync.Channel.unbounded<Msg>()
+        let seen = scope {
+            let one = fork { serve_watch(lists, 5_000_000) { move msg => let _ = got.send(move msg) } }
+            let _ = lists.send([file.clone()])
+            // The first look may say that it is there.
+            let _ = got.recv_timeout(300_000_000)
+            let _made = try { std.sys.Fs.write(file, [1u8, 2])?; true } catch { std.sys.IoError { .. } => false }
+            let seen = got.recv_timeout(20_000_000_000)
+            std.sync.Channel.close(lists)
+            std.tasks.Task.join_ok(move one)
+            move seen
+        }
+        let _ = std.sync.Channel.into_vec(move lists)
+        let _ = std.sync.Channel.into_vec(move got)
+        assert seen is .Ok(.OnDisk { paths }) && paths == [file.clone()].to_vec()
+    }
+}
+
+test "a path may say the line and the column" {
+    provide { std.sys.MemFs } {
+        for path in ["/ț.blood", "/b:3"] { put(path, "x\ny\nz\n")? }
+        std.sys.Fs.create_dir("/dir")?
+        for (typed, path, line, column) in [
+            ("/ț.blood", "/ț.blood", 1u64, 1u64), ("/ț.blood:2", "/ț.blood", 2, 1), ("/ț.blood:2:3", "/ț.blood", 2, 3), ("/ț.blood:2:3:", "/ț.blood", 2, 3),
+            ("/b:3", "/b:3", 1, 1), ("/b:3:2", "/b:3", 2, 1), ("/nu:4", "/nu:4", 1, 1), ("/dir:4", "/dir:4", 1, 1), ("/ț.blood:0", "/ț.blood:0", 1, 1), ("/ț.blood:x", "/ț.blood:x", 1, 1),
+        ] {
+            assert read_place(typed) == Place { path: path.clone(), line, column }
+        }
+        match move start("/ț.blood:3") { .Ok(a) => { assert a.editor.position() == (3, 1) }, .Err(_) => { assert false } }
+    }
+}

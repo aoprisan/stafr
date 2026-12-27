@@ -277,9 +277,10 @@ priv fn indented_below<H: Highlighter>(e: Editor<H>, head: u64) -> Option<Fold> 
     if last > head { .Some(Fold { head, last }) } else { .None }
 }
 
-/// Whether a row, or one that is hidden under it, has a problem.
-priv fn shows_problem<H: Highlighter>(e: Editor<H>, row: u64) -> bool {
+/// Whether a row, or one that is hidden under it, has a problem, and if so, whether all are only hints.
+priv fn shown_problem<H: Highlighter>(e: Editor<H>, row: u64) -> Option<bool> {
     let to = line_end(e.text, e.starts, fold_end(e.folds, row))
-    for s in e.spots { if touches(s, e.starts[row], to) { return true } }
-    false
+    let found: Option<bool> = .None
+    for s in e.spots { if touches(s, e.starts[row], to) { found = .Some((found ?? true) && s.hint) } }
+    found
 }

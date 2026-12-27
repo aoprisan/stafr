@@ -18,6 +18,8 @@ pub struct Picker {
     /// For text that was found, what to say before each line, and where the text is in it.
     pub names: Vec<str> = []
     pub marks: Vec<stafr.Range> = []
+    /// For commands, the key of each.
+    pub keys: Vec<str> = []
     /// What will replace the text that was found.
     priv with: Option<str> = .None
     /// Whether `files` holds only a part of them.
@@ -133,6 +135,7 @@ priv fn on_picker_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs 
         let .Some(at) = p.shown.get_cloned(p.chosen) else { return true }
         // Until the answer comes, the list is about something else.
         if a.prompt is .Search { if !a.search.waits { go_to_found(mut a) }; return true }
+        if a.prompt is .Commands { choose_command(mut a, at); return true }
         if a.prompt is .Places {
             let to = p.places[at].clone()
             a.close_prompt()
@@ -152,7 +155,7 @@ priv fn on_picker_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs 
         return true
     }
     if key.mods == terminal.MOD_CTRL && key.code == 'o' { a.ask_path(); return true }
-    if key.mods == terminal.MOD_CTRL && key.code == 'p' { pick_from_project(mut a); return true }
+    if key.mods == terminal.MOD_CTRL && key.code == 'p' { if a.prompt is .Files { list_commands(mut a) } else { pick_from_project(mut a) }; return true }
     if key.code == terminal.KEY_DOWN { step_list(mut a.picker, 1, true); return true }
     if key.code == terminal.KEY_UP { step_list(mut a.picker, 1, false); return true }
     if key.code == terminal.KEY_PAGE_DOWN { step_list(mut a.picker, page, true); return true }
@@ -161,8 +164,7 @@ priv fn on_picker_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs 
 }
 
 /// Draws the rows of the list that fit, with the chosen one among them.
-priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64) {
-    let palette = stafr.palette_for<Msg>(v)
+priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64, palette: stafr.Palette) {
     p.rows = std.num.max<u64>(rows, 1)
     if p.chosen < p.top { p.top = p.chosen }
     if p.chosen >= p.top + p.rows { p.top = p.chosen + 1 - p.rows }
@@ -170,17 +172,17 @@ priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64) {
         for i in p.top..std.num.min<u64>(p.top + rows, p.shown.len()) {
             let background = if i == p.chosen { palette.selection } else { tui.Color.default() }
             v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }) { v =>
-                if p.marks.len() > 0 { draw_found(mut v, p, p.shown[i], i == p.chosen); return }
+                if p.marks.len() > 0 { draw_found(mut v, p, p.shown[i], i == p.chosen, palette); return }
                 // A name on disk can hold any character. The end of a long path says the most.
                 v.text_untrusted(p.files[p.shown[i]], tui.TextOptions { width: .Fill, cut: if p.places.len() > 0 { .Right } else { .Left } })
+                if p.keys.len() > 0 { v.text(p.keys[p.shown[i]], tui.TextOptions { foreground: if i == p.chosen { tui.Color.default() } else { palette.gutter } }) }
             }
         }
     }
 }
 
 /// Draws a line with the text that was found in it standing out.
-priv fn draw_found(mut v: tui.View<Msg>, p: Picker, i: u64, chosen: bool) {
-    let palette = stafr.palette_for<Msg>(v)
+priv fn draw_found(mut v: tui.View<Msg>, p: Picker, i: u64, chosen: bool, palette: stafr.Palette) {
     let (line, mark) = (p.files[i].clone(), p.marks[i])
     v.text_untrusted("${p.names[i]}  ", tui.TextOptions { foreground: if chosen { tui.Color.default() } else { palette.gutter } })
     v.text_untrusted(line[0..mark.start])
@@ -194,6 +196,6 @@ pub fn Picker.hint(p: Picker) -> str {
     if p.files.len() == 0 { return "No files here, Ctrl-O: other path" }
     if p.shown.len() == 0 { return "No matches" }
     let more = if p.cut_short { "+" } else { "" }
-    let keys = if p.places.len() > 0 { "Up/Down: move, Enter: go" } else { "Up/Down: move, Enter: open" }
+    let keys = if p.keys.len() > 0 { "Up/Down: move, Enter: do it" } else if p.places.len() > 0 { "Up/Down: move, Enter: go" } else { "Up/Down: move, Enter: open" }
     "${p.chosen + 1} of ${p.shown.len()}$more, $keys"
 }

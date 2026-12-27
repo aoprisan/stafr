@@ -2,7 +2,22 @@
 /// a visible sign, and only the columns in view are kept.
 namespace stafr
 
+/// The width of a tab, unless `set_tab_width` changes it.
 pub const TAB_WIDTH: u64 = 4
+
+/// How characters fill cells.
+@derive(std.Eq, Copy)
+priv struct Cells { method: ui.tokens.WidthMethod = .Unicode, tab: u64 = TAB_WIDTH }
+
+/// Sets the width of a tab, which is also how many spaces the Tab key puts in.
+pub fn Editor.set_tab_width<H: Highlighter>(mut e: Editor<H>, cells: u64) { e.cells.tab = std.num.max<u64>(cells, 1) }
+
+/// One step of indenting.
+priv fn step_of<H: Highlighter>(e: Editor<H>) -> str {
+    let out = ""
+    push_spaces(mut out, e.cells.tab)
+    out
+}
 
 const HIDDEN: str = "\u{FFFD}"
 
@@ -11,35 +26,36 @@ const HIDDEN: str = "\u{FFFD}"
 priv struct Glyph { end: u64, width: u64, hidden: bool }
 
 /// The glyph at byte `at`, which is drawn at cell `col` of its line.
-priv fn glyph_at(text: str, at: u64, limit: u64, col: u64, method: ui.tokens.WidthMethod) -> Glyph {
+priv fn glyph_at(text: str, at: u64, limit: u64, col: u64, cells: Cells) -> Glyph {
     let first = text.byte(at)
-    if first == '\t' { return Glyph { end: at + 1, width: TAB_WIDTH - col % TAB_WIDTH, hidden: false } }
+    if first == '\t' { return Glyph { end: at + 1, width: cells.tab - col % cells.tab, hidden: false } }
     if first >= ' ' && first < 127 && (at + 1 >= limit || text.byte(at + 1) < 128) {
         return Glyph { end: at + 1, width: 1, hidden: false }
     }
     let end = std.text.cluster_bounded(text, at, limit).end
     if terminal.is_term_hazard(std.text.scalar_at(text, at)) { return Glyph { end, width: 1, hidden: true } }
-    Glyph { end, width: ui.tokens.cluster_width_with(text, at, end, method), hidden: false }
+    Glyph { end, width: ui.tokens.cluster_width_with(text, at, end, cells.method), hidden: false }
 }
 
 /// Cells taken by `text[from..to]`, where `from` starts a line.
-priv fn cells_between(text: str, from: u64, to: u64, method: ui.tokens.WidthMethod) -> u64 {
+priv fn cells_between(text: str, from: u64, to: u64, cells: Cells) -> u64 {
     let at = from
     let col = 0u64
     while at < to {
-        let g = glyph_at(text, at, to, col, method)
+        let g = glyph_at(text, at, to, col, cells)
         col += g.width
         at = g.end
     }
     col
 }
 
-/// Byte at cell `want` of the line `from..to`, or the line's end if it is shorter.
-priv fn byte_at_cell(text: str, from: u64, to: u64, want: u64, method: ui.tokens.WidthMethod) -> u64 {
+/// Byte at cell `want` of a line, looking from byte `from`, at cell `first`, to byte `to`, which is the answer if
+/// that comes first.
+priv fn byte_at_cell(text: str, from: u64, to: u64, want: u64, cells: Cells, first: u64 = 0) -> u64 {
     let at = from
-    let col = 0u64
+    let col = first
     while at < to {
-        let g = glyph_at(text, at, to, col, method)
+        let g = glyph_at(text, at, to, col, cells)
         if col + g.width > want { break }
         col += g.width
         at = g.end
@@ -54,6 +70,8 @@ priv struct Run {
     end: u64
     kind: Kind = .Plain
     problem: bool = false
+    /// The problem is only a hint.
+    hint: bool = false
     /// Matches the search.
     found: bool = false
     selected: bool = false
@@ -63,30 +81,36 @@ priv struct Run {
     caret: bool = false
 }
 
-/// Adds the part of line `row` in cells `e.left..e.left + width` to `e.shown`, and how it looks to
-/// `e.runs`. Expects the line's marks in `e.marks`. Returns how many cells it filled.
-priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64 {
-    let from = e.starts[row]
-    let to = line_end(e.text, e.starts, row)
+/// Adds a row of the screen to `e.shown`, and how it looks to `e.runs`: `width` cells, from `e.left` if the
+/// lines aren't wrapped. Expects the line's marks in `e.marks` and its parts in `e.cuts`. Returns how many
+/// cells it filled.
+priv fn push_line<H: Highlighter>(mut e: Editor<H>, s: Strip, width: u64) -> u64 {
+    let from = e.starts[s.row]
+    let end = line_end(e.text, e.starts, s.row)
+    let first = e.cuts[s.part]
+    let last = s.part + 1 == e.cuts.len()
+    let to = if last { end } else { e.cuts[s.part + 1].at }
+    let indent = if s.part > 0 { hang(e, s.row) } else { 0 }
+    push_spaces(mut e.shown, indent)
     let selected: Vec<Range> = []
     let carets: Vec<u64> = []
-    if e.selection() is .Some(s) { selected.push(s) }
+    if e.selection() is .Some(chosen) { selected.push(chosen) }
     for c in e.more {
-        if left_of(c) > to || right_of(c) < from { continue }
+        if left_of(c) > to || right_of(c) < first.at { continue }
         selected.push(Range { start: left_of(c), end: right_of(c) })
-        if c.at >= from && c.at <= to { carets.push(c.at) }
+        if c.at >= first.at && c.at <= to { carets.push(c.at) }
     }
-    let spots: Vec<Range> = []
-    for s in e.spots { if s.start < to && s.end > from { spots.push(Range { start: s.start, end: s.end }) } }
-    let left = e.left
-    let right = left + width
-    let at = from
-    let col = 0u64
-    let filled = 0u64
+    let spots: Vec<(Range, bool)> = []
+    for p in e.spots { if p.start < to && p.end > first.at { spots.push((Range { start: p.start, end: p.end }, p.hint)) } }
+    let left = if wraps(e) { first.cell } else { e.left }
+    let right = left + width - indent
+    let at = first.at
+    let col = first.cell
+    let filled = indent
     let m = 0u64
-    let f = first_ending_after(e.matches, from)
+    let f = first_ending_after(e.matches, first.at)
     while at < to && col < right {
-        let g = glyph_at(e.text, at, to, col, e.method)
+        let g = glyph_at(e.text, at, to, col, e.cells)
         while m < e.marks.len() && from + e.marks[m].end <= at { m += 1 }
         while f < e.matches.len() && e.matches[f].end <= at { f += 1 }
         let start = e.shown.len()
@@ -107,12 +131,14 @@ priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64
         // On a tab, it takes one cell.
         let end = if caret && e.shown.len() > start && e.text.byte(at) == '\t' { start + 1 } else { e.shown.len() }
         let problem = false
-        for s in spots { if s.start <= at && at < s.end { problem = true } }
+        let hint = true
+        for (r, mild) in spots { if r.start <= at && at < r.end { problem = true; hint = hint && mild } }
         push_run(mut e.runs, Run {
             start,
             end,
             kind: if m < e.marks.len() { e.marks[m].kind } else { Kind.Plain },
             problem,
+            hint: problem && hint,
             found: f < e.matches.len() && e.matches[f].start <= at,
             selected: covers(selected, at),
             caret,
@@ -123,8 +149,8 @@ priv fn push_line<H: Highlighter>(mut e: Editor<H>, row: u64, width: u64) -> u64
         at = g.end
     }
     // A selected line break shows as one selected space.
-    let caret = carets.contains(to)
-    if filled < width && col >= left && (covers(selected, to) || caret) {
+    let caret = last && carets.contains(to)
+    if last && filled < width && col >= left && (covers(selected, to) || caret) {
         let start = e.shown.len()
         push_spaces(mut e.shown, 1)
         push_run(mut e.runs, Run { start, end: start + 1, selected: covers(selected, to), caret })

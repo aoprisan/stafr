@@ -46,11 +46,11 @@ priv fn list_errors(mut a: App) {
         let path = std.path.join(a.report.root, name)
         let here = a.problems_in(a.report.root, path) ?? [f.1.clone() for f in a.report.found if f.0 == name]
         for one in here {
-            lines.push("$name:${one.line}:${one.column}  ${one.message}")
+            lines.push("$name:${one.line}:${one.column}  ${if one.hint { "hint: " } else { "" }}${one.message}")
             places.push(Place { path: path.clone(), line: one.line, column: one.column })
         }
     }
-    let rest = if a.report.unplaced == 0 { "" } else { "${a.report.unplaced} more without a place. `blood check` shows them" }
+    let rest = if a.report.unplaced == 0 { "" } else { "${a.report.unplaced} more without a place. `blood check` or `blood lint` shows them" }
     // Those that failed because code doesn't compile are errors above as well.
     for f in a.testing.failures {
         let .Some(place) = f.place else { rest = "`blood test` shows more"; continue }

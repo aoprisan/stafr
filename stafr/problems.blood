@@ -8,6 +8,8 @@ pub struct Problem {
     pub line: u64
     pub column: u64
     pub message: str
+    /// Whether it is only advice, which is drawn in another colour.
+    pub hint: bool = false
 }
 
 /// A problem at bytes `start..end` of the text. Both are the same if there is nothing to mark.
@@ -16,6 +18,7 @@ priv struct Spot {
     start: u64
     end: u64
     message: str
+    hint: bool = false
 }
 
 /// Bytes `at..at + deleted` of the old text became `inserted` other bytes.
@@ -107,7 +110,7 @@ pub fn Editor.set_problems<H: Highlighter>(mut e: Editor<H>, text: str, problems
     e.spots.clear()
     for p in problems {
         let at = byte_of(text, starts, p.line, p.column)
-        e.spots.push(Spot { start: at, end: at, message: p.message.clone() })
+        e.spots.push(Spot { start: at, end: at, message: p.message.clone(), hint: p.hint })
     }
     follow_change(mut e.spots, change_between(text, e.text))
     e.spots.sort_by(|a: Spot, b: Spot| -> std.Ordering { a.start.cmp(b.start) })
@@ -125,7 +128,12 @@ pub fn Editor.set_problems<H: Highlighter>(mut e: Editor<H>, text: str, problems
 pub fn Editor.problem_count<H: Highlighter>(e: Editor<H>) -> u64 { e.spots.len() }
 
 /// The message for the caret's line: the last problem up to the caret, or the line's first.
-pub fn Editor.problem_here<H: Highlighter>(e: Editor<H>) -> Option<str> {
+pub fn Editor.problem_here<H: Highlighter>(e: Editor<H>) -> Option<str> { if spot_here(e) is .Some(i) { .Some(e.spots[i].message.clone()) } else { .None } }
+
+/// Whether that is only a hint.
+pub fn Editor.is_hint_here<H: Highlighter>(e: Editor<H>) -> bool { if spot_here(e) is .Some(i) { e.spots[i].hint } else { false } }
+
+priv fn spot_here<H: Highlighter>(e: Editor<H>) -> Option<u64> {
     let row = caret_row(e)
     let from = e.starts[row]
     let to = line_end(e.text, e.starts, row)
@@ -133,7 +141,7 @@ pub fn Editor.problem_here<H: Highlighter>(e: Editor<H>) -> Option<str> {
     for i in 0..e.spots.len() {
         if touches(e.spots[i], from, to) && (found is .None || e.spots[i].start <= e.caret()) { found = .Some(i) }
     }
-    if found is .Some(i) { .Some(e.spots[i].message.clone()) } else { .None }
+    found
 }
 
 /// Moves to the next problem after the caret, or the first. Returns false if there are none.
@@ -160,7 +168,7 @@ pub fn Editor.problems<H: Highlighter>(e: Editor<H>) -> Vec<Problem> {
     let out: Vec<Problem> = []
     for s in e.spots {
         let row = row_of(e.starts, s.start)
-        out.push(Problem { line: row + 1, column: std.text.char_count(e.text[e.starts[row]..s.start]) + 1, message: s.message.clone() })
+        out.push(Problem { line: row + 1, column: std.text.char_count(e.text[e.starts[row]..s.start]) + 1, message: s.message.clone(), hint: s.hint })
     }
     out
 }

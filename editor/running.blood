@@ -1,0 +1,378 @@
+/// Runs the program with `blood run`, away from the thread that draws and reads keys, and shows what it
+/// writes in a pane under the text.
+namespace editor
+
+pub const RUN: [str; 2] = ["blood", "run"]
+
+/// Sends what was written at most this often.
+const SEND_NS: u64 = 50_000_000
+
+/// What is kept: bytes between two messages, bytes of a line, and lines.
+const MOST_PENDING: u64 = 200_000
+const MOST_LINE: u64 = 2_000
+const MOST_LINES: u64 = 5_000
+
+/// A program to run in the folder `root`. Without one, a running program stops.
+@derive(std.Eq)
+pub struct RunOrder { pub id: u64, pub root: str }
+
+/// What the newest program wrote, and the pane that shows it.
+pub struct Output {
+    priv last: u64 = 0
+    pub running: bool = false
+    /// The folder of the package.
+    priv root: str = ""
+    /// How it stands, for the pane's first row.
+    pub state: str = ""
+    pub lines: Vec<str> = []
+    /// The last line may go on.
+    priv open: bool = false
+    /// The first lines are gone, because there were too many.
+    priv cut: bool = false
+    pub shown: bool = false
+    /// Keys go there, unless the tree has them.
+    priv focused: bool = false
+    /// The chosen line, or none to stay at the end.
+    priv chosen: Option<u64> = .None
+    priv top: u64 = 0
+    /// Scrolled with the mouse, so the chosen line may be out of sight.
+    priv away: bool = false
+    /// Its rows, if it was dragged to a height, and those for lines in the last draw.
+    priv tall: Option<u64> = .None
+    priv page: u64 = 1
+}
+
+/// Serves orders until the channel closes. A newer one, or closing the channel, kills a running program.
+pub fn serve_runs(orders: std.sync.Channel<RunOrder>, command: [str], report: |move Msg| -> ()) needs { std.sys.Clock, std.sys.Process } {
+    loop {
+        let order = try { orders.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        while orders.len() > 0 { if orders.try_recv() is .Ok(newer) { order = newer } }
+        if order.root == "" { continue }
+        let id = order.id
+        let how = try {
+            run_program(command, order.root, { => orders.is_closed() || orders.len() > 0 }) { text => report(.Wrote { id, text: text.clone() }) }?
+        } catch {
+            std.sys.IoError { kind, .. } => .Some("Can't run ${command[0]}: ${kind.message()}"),
+        }
+        if how is .Some(state) { report(.RunDone { id, state }) }
+    }
+}
+
+/// Runs a command and passes on what it writes. Says how it ended, or nothing if it was killed because
+/// `stopped` said so.
+priv fn run_program(words: [str], root: str, stopped: || -> bool, wrote: |str| -> ()) -> Option<str> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    // The shell puts both streams in one, in the order in which they were written.
+    let command = std.sys.command("sh")
+    for word in ["-c", "exec \"$$@\" 2>&1", "sh"] { std.sys.arg(mut command, word) }
+    for word in words { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, root)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    let pending = std.bytes.Bytes.new()
+    let sent = 0u64
+    loop {
+        if stopped() { std.sys.IoChild.abort(move child); return .None }
+        let quiet = false
+        let read = try {
+            child.read_stdout_within(mut pending, SEND_NS)?
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { quiet = true; 0 },
+            e => { std.sys.IoChild.abort(move child); fail e },
+        }
+        let done = read == 0 && !quiet
+        let now = std.sys.Clock.now()
+        if pending.len() > 0 && (done || quiet || now.saturating_sub(sent) >= SEND_NS) {
+            sent = now
+            let raw = std.bytes.Bytes.into_vec(std.mem.replace(mut pending, std.bytes.Bytes.new()))
+            // The rest of a character may come with the next bytes.
+            let end = if done { raw.len() } else { whole_until(raw) }
+            pending.push_bytes(raw[end..raw.len()])
+            let from = if end > MOST_PENDING { end - MOST_PENDING } else { 0 }
+            wrote(std.text.from_utf8_lossy(raw[from..end]))
+        }
+        if done { break }
+    }
+    .Some(match std.sys.IoChild.close_exit(move child)? {
+        .Code { code } => if code == 0 { "Ended" } else { "Ended with $code" },
+        .Signal { number } => "Killed by signal $number",
+        .Unknown => "Ended",
+    })
+}
+
+/// Where the last character that isn't all there yet begins, or the end.
+priv fn whole_until(raw: [u8]) -> u64 {
+    for back in 1..std.num.min<u64>(raw.len(), 3) + 1 {
+        let b = raw[raw.len() - back]
+        if b < 0x80 { break }
+        if b >= 0xC0 {
+            let size = if b >= 0xF0 { 4u64 } else if b >= 0xE0 { 3 } else { 2 }
+            return if size > back { raw.len() - back } else { raw.len() }
+        }
+    }
+    raw.len()
+}
+
+/// Adds what the program wrote.
+fn Output.add(mut o: Output, text: str) {
+    let parts = std.text.replace(text, "\r\n", "\n").split("\n")
+    for i in 0..parts.len() {
+        if i == 0 && o.open {
+            let last = o.lines.len() - 1
+            let whole = "${o.lines[last]}${parts[0]}"
+            o.lines[last] = plain_line(whole)
+        } else if i + 1 < parts.len() || parts[i] != "" {
+            o.lines.push(plain_line(parts[i]))
+        }
+    }
+    o.open = parts[parts.len() - 1] != "" || (parts.len() == 1 && o.open)
+    if o.lines.len() > MOST_LINES + MOST_LINES / 10 {
+        let gone = o.lines.len() - MOST_LINES
+        o.lines = o.lines[gone..o.lines.len()].to_vec()
+        o.cut = true
+        o.top = o.top.saturating_sub(gone)
+        if o.chosen is .Some(at) { o.chosen = .Some(at.saturating_sub(gone)) }
+    }
+}
+
+/// A line without what only steers a terminal, such as colours, and with spaces for tabs. What comes after a
+/// carriage return replaces what was there.
+priv fn plain_line(text: str) -> str {
+    let start = (std.text.rfind(text, "\r") ?? 0)
+    // One at the end may be half of a line break.
+    let from = if start > 0 && start + 1 < text.len() { start + 1 } else { 0 }
+    let out = ""
+    let at = from
+    let done = from
+    while at < text.len() {
+        let b = text.byte(at)
+        if b != 0x1B && b != '\t' { at += 1; continue }
+        out.push(text[done..at])
+        if b == '\t' {
+            out.push("    ")
+            at += 1
+        } else {
+            at = after_escape(text, at)
+        }
+        done = at
+    }
+    out.push(text[done..text.len()])
+    if out.len() <= MOST_LINE { return out }
+    let end = MOST_LINE
+    while !out.is_char_boundary(end) { end -= 1 }
+    out[0..end].clone()
+}
+
+/// The byte after the escape sequence at `at`.
+priv fn after_escape(text: str, at: u64) -> u64 {
+    let i = at + 1
+    if i >= text.len() { return i }
+    let kind = text.byte(i)
+    i += 1
+    if kind == '[' {
+        while i < text.len() && (text.byte(i) < 0x40 || text.byte(i) > 0x7E) { i += 1 }
+        return std.num.min<u64>(i + 1, text.len())
+    }
+    if kind == ']' {
+        while i < text.len() && text.byte(i) != 0x07 && text.byte(i) != 0x1B { i += 1 }
+        if i < text.len() && text.byte(i) == 0x1B { i += 1 }
+        return std.num.min<u64>(i + 1, text.len())
+    }
+    while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+    i
+}
+
+/// A place that a line names, such as `main.blood:12:5` or `(a/b.blood:3)`, with the path as it is there.
+priv fn place_named(line: str) -> Option<Place> {
+    let mark = ".blood:"
+    let from = 0u64
+    while from < line.len() {
+        let end = from + (std.text.find(line[from..line.len()], mark) ?? break) + mark.len()
+        from = end
+        let digits = digits_from(line, end)
+        let number = std.text.parse_u64(line[end..digits]) ?? continue
+        let start = end - 1
+        while start > 0 && !std.text.contains(" \t(\"'`", std.text.from_utf8_lossy([line.byte(start - 1)])) { start -= 1 }
+        let column = 1u64
+        if digits < line.len() && line.byte(digits) == ':' { column = std.text.parse_u64(line[digits + 1..digits_from(line, digits + 1)]) ?? 1 }
+        if number > 0 { return .Some(Place { path: line[start..end - 1].clone(), line: number, column: std.num.max<u64>(column, 1) }) }
+    }
+    .None
+}
+
+priv fn digits_from(line: str, at: u64) -> u64 {
+    let end = at
+    while end < line.len() && line.byte(end) >= '0' && line.byte(end) <= '9' { end += 1 }
+    end
+}
+
+/// Runs the program of the package that the file in use is in, as it is on disk.
+priv fn run_it(mut a: App) needs { std.sys.Fs } {
+    let inside = if a.file.is_none() || a.tree.focused { std.path.join(a.tree.root, "x") } else { a.file.path.clone() }
+    let .Some(root) = folder_with(inside, ["package.blood"]) else { a.note = "No Blood package here"; return }
+    a.output = Output { last: a.output.last + 1, running: true, state: "Running", shown: true, focused: a.output.focused, tall: a.output.tall }
+    a.run_order = .Some(RunOrder { id: a.output.last, root: root.clone() })
+    a.note = if unsaved_under(a, root) is .Some(_) { "Unsaved changes are not in what runs" } else { "" }
+    a.output.root = move root
+}
+
+priv fn stop_it(mut a: App) {
+    if !a.output.running { a.note = "Nothing is running"; return }
+    // What is still on its way isn't about anything any more.
+    a.output.last += 1
+    a.output.running = false
+    a.output.state = "Stopped"
+    a.run_order = .Some(RunOrder { id: a.output.last, root: "" })
+}
+
+/// Whether keys go to the output.
+fn App.reads_output(a: App) -> bool { a.output.focused && a.output.shown && !a.tree.focused }
+
+/// Handles the keys for running, and those of the output while it has them. Returns false for any other.
+priv fn on_run_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let f7 = key.code == terminal.KEY_F1 + 6
+    if f7 && key.mods == 0 { run_it(mut a); return true }
+    if f7 && key.mods == terminal.MOD_SHIFT { stop_it(mut a); return true }
+    if key.mods == terminal.MOD_ALT && key.code == 'j' {
+        if a.reads_output() { a.output.shown = false; a.output.focused = false; return true }
+        if a.output.state == "" { a.note = "Nothing has run yet. F7 runs the program"; return true }
+        go_to_output(mut a)
+        return true
+    }
+    if !a.reads_output() { return false }
+    let count = a.output.lines.len()
+    let last = count.saturating_sub(1)
+    let at = std.num.min<u64>(a.output.chosen ?? last, last)
+    let page = a.output.page
+    let to: Option<u64> = match key.code {
+        c if c == terminal.KEY_UP => .Some(at.saturating_sub(1)),
+        c if c == terminal.KEY_DOWN => .Some(at + 1),
+        c if c == terminal.KEY_PAGE_UP => .Some(at.saturating_sub(page)),
+        c if c == terminal.KEY_PAGE_DOWN => .Some(at + page),
+        c if c == terminal.KEY_HOME => .Some(0),
+        c if c == terminal.KEY_END => .Some(last),
+        _ => .None,
+    }
+    if to is .Some(row) {
+        // At the end, it follows what is written.
+        a.output.chosen = if row >= last { .None } else { .Some(row) }
+        a.output.away = false
+        return true
+    }
+    if key.code == terminal.KEY_ENTER { if !follow_output(mut a, at) { a.note = "No place in this line" }; return true }
+    if key.code == terminal.KEY_ESCAPE { a.output.focused = false; return true }
+    if key.mods == terminal.MOD_CTRL && key.code == 'c' {
+        if at < count { a.copied = a.output.lines[at].clone(); a.copied_line = false; a.to_clipboard = .Some(a.copied.clone()); a.note = "Copied the line" }
+        return true
+    }
+    // Typing is for the text, but only on purpose.
+    if (key.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 && !(key.code >= terminal.KEY_F1 && key.code < terminal.KEY_F1 + 12) { return true }
+    a.output.focused = false
+    false
+}
+
+priv fn go_to_output(mut a: App) {
+    forget_aid(mut a)
+    a.output.shown = true
+    a.output.focused = true
+    if !a.file.is_none() { a.tree.focused = false }
+}
+
+/// Goes to the place that a line of the output names.
+priv fn follow_output(mut a: App, at: u64) -> bool needs { std.sys.Fs } {
+    if at >= a.output.lines.len() { return false }
+    let .Some(place) = place_named(a.output.lines[at]) else { return false }
+    // The compiler names files from the workspace, and others from the package.
+    let folders = [a.output.root.clone(), folder_with(std.path.join(a.output.root, "x"), ["workspace.blood"]) ?? a.output.root.clone()]
+    for folder in folders {
+        let path = std.path.join(folder, place.path)
+        if std.sys.Fs.exists(path) ?? false {
+            a.output.focused = false
+            jump(mut a, Place { path, ..place })
+            return true
+        }
+    }
+    a.note = "Can't find ${place.path}"
+    true
+}
+
+priv fn on_wrote(mut a: App, id: u64, text: str) { if id == a.output.last { a.output.add(text) } }
+
+priv fn on_run_done(mut a: App, id: u64, state: str) {
+    if id != a.output.last { return }
+    a.output.running = false
+    a.output.state = state.clone()
+}
+
+/// Rows for the output, if `room` rows are there for it and the text.
+fn App.output_rows(a: App, room: u64) -> u64 {
+    if !a.output.shown || room < 3 { return 0 }
+    // In a small window, whichever has the keys shows.
+    if room < 2 * PANE_TALL { return if a.reads_output() { room - 1 } else { 0 } }
+    let tall = a.output.tall ?? std.num.max<u64>(room / 3, PANE_TALL)
+    std.num.max<u64>(std.num.min<u64>(tall, room - PANE_TALL), 2)
+}
+
+/// Scrolls without changing the choice.
+priv fn turn_output(mut o: Output, by: u64, down: bool) {
+    o.away = true
+    o.top = if down { o.top + by } else { o.top.saturating_sub(by) }
+}
+
+/// A click on a row under the first. It goes to the place in the line, if there is one.
+priv fn press_output(mut a: App, row: u64) needs { std.sys.Fs } {
+    go_to_output(mut a)
+    let at = a.output.top + row
+    if at >= a.output.lines.len() { return }
+    // The rows stay where they are.
+    a.output.away = true
+    a.output.chosen = .Some(at)
+    let _ = follow_output(mut a, at)
+}
+
+/// Draws the output over `area`: a row that says how it stands, and then the lines.
+priv fn draw_output(mut v: tui.View<Msg>, mut a: App, area: Area) {
+    let focused = a.reads_output() && a.prompt is .None && a.question is .None
+    let palette = a.palette
+    let count = a.output.lines.len()
+    a.output.page = area.high - 1
+    let last = count.saturating_sub(1)
+    let chosen = std.num.min<u64>(a.output.chosen ?? last, last)
+    if !a.output.away {
+        if chosen < a.output.top { a.output.top = chosen }
+        if chosen >= a.output.top + a.output.page { a.output.top = chosen + 1 - a.output.page }
+    }
+    a.output.top = std.num.min<u64>(a.output.top, count - std.num.min<u64>(count, a.output.page))
+    // Back at the end, it follows again.
+    if a.output.away && a.output.chosen is .None && a.output.top + a.output.page >= count { a.output.away = false }
+    a.spots.push(Spot { area, what: .Output })
+    a.spots.push(Spot { area: Area { high: 1, ..area }, what: .OutputEdge })
+    a.spots.push(Spot { area: Area { x: area.x + area.wide - 3, y: area.y, wide: 3, high: 1 }, what: .OutputClose })
+    let o: view Output = a.output
+    let raised = v.theme().raised
+    v.overlay("output", tui.Overlay {
+        background: v.theme().base,
+        width: tui.Sizing.fixed(area.wide.to_u16()),
+        height: tui.Sizing.fixed(area.high.to_u16()),
+        anchor: .Absolute,
+        offset_x: area.x.to_i16(),
+        offset_y: area.y.to_i16(),
+        backdrop: false,
+        focusable: focused,
+        trap_focus: focused,
+    }) { v =>
+        let line = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }
+        v.row(tui.Box { background: raised, gap: 2, ..line }) { v =>
+            let name = std.path.file_name(o.root) ?? o.root
+            v.text_untrusted("$name: ${o.state}${if o.cut { ", first lines dropped" } else { "" }}", tui.TextOptions { bold: true, width: .Fill })
+            v.text(if focused { "Enter: go there, Esc: back, Alt-J: close" } else if o.running { "Shift-F7: stop, Alt-J: go here" } else { "F7: again, Alt-J: go here" }, tui.TextOptions { foreground: palette.gutter })
+            v.text("×")
+        }
+        for i in o.top..std.num.min<u64>(o.top + o.page, count) {
+            let picked = i == chosen && focused
+            v.row(tui.Box { background: if picked { palette.selection } else { tui.Color.default() }, ..line }) { v =>
+                let leads = place_named(o.lines[i]) is .Some(_)
+                v.text_untrusted(o.lines[i], tui.TextOptions { foreground: if leads && !picked { palette.function } else { tui.Color.default() }, width: .Fill })
+            }
+        }
+    }
+}

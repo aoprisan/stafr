@@ -1,0 +1,160 @@
+/// Rows on the screen. With wrapping, a line that is too long goes on in the next row, between two words
+/// where it can. Without, each line is one row.
+namespace stafr
+
+/// Part `part` of line `row`, which takes one row on the screen.
+@derive(std.Eq, std.Show, Copy)
+priv struct Strip { row: u64, part: u64 }
+
+/// Where a part of a line starts, and at which cell of the whole line.
+@derive(std.Eq, std.Show, Copy)
+priv struct Cut { at: u64, cell: u64 }
+
+/// What the parts of a line were cut for.
+@derive(std.Eq, Copy)
+priv struct CutFor { row: u64, rev: u64, columns: u64, cells: Cells, wraps: bool }
+
+/// Turns wrapping on or off. The width comes from drawing.
+pub fn Editor.set_wrap<H: Highlighter>(mut e: Editor<H>, on: bool) {
+    if e.wrap == on { return }
+    e.wrap = on
+    e.top_part = 0
+    e.left = 0
+}
+
+priv fn wraps<H: Highlighter>(e: Editor<H>) -> bool { e.wrap && e.columns > 1 }
+
+/// Cells before the second and later parts of a line, so that they line up with the first.
+priv fn hang<H: Highlighter>(e: Editor<H>, row: u64) -> u64 {
+    let indent = cells_between(e.text, e.starts[row], code_start(e, row), e.cells)
+    if indent > e.columns / 2 { 0 } else { indent }
+}
+
+/// Where the parts of a line start. The last cell of each row stays free for the caret.
+priv fn cuts_of<H: Highlighter>(e: Editor<H>, row: u64) -> Vec<Cut> {
+    let from = e.starts[row]
+    let to = line_end(e.text, e.starts, row)
+    let out: Vec<Cut> = [Cut { at: from, cell: 0 }]
+    // No character is wider than a tab, or takes fewer bytes than a tab does for its cells.
+    if !wraps(e) || (to - from) * std.num.max<u64>(e.cells.tab, 2) < e.columns { return out }
+    let later = e.columns - 1 - hang(e, row)
+    let room = e.columns - 1
+    let part = out[0]
+    let word: Option<Cut> = .None
+    let (at, col) = (from, 0u64)
+    while at < to {
+        let g = glyph_at(e.text, at, to, col, e.cells)
+        let blank = e.text.byte(at) == ' ' || e.text.byte(at) == '\t'
+        // Spaces at the end of a row may reach past it.
+        if !blank && col + g.width - part.cell > room && at > part.at {
+            part = word ?? Cut { at, cell: col }
+            out.push(part)
+            word = .None
+            room = later
+            at = part.at
+            col = part.cell
+            continue
+        }
+        at = g.end
+        col += g.width
+        if blank { word = .Some(Cut { at, cell: col }) }
+    }
+    out
+}
+
+/// Fills `e.cuts` for a line, unless they are about it already.
+priv fn cut<H: Highlighter>(mut e: Editor<H>, row: u64) {
+    let now = CutFor { row, rev: e.rev, columns: e.columns, cells: e.cells, wraps: wraps(e) }
+    if e.cut_row == .Some(now) { return }
+    e.cuts = cuts_of(e, row)
+    e.cut_row = .Some(now)
+}
+
+/// The part of its line that byte `at` is in.
+priv fn part_with(cuts: Vec<Cut>, at: u64) -> u64 {
+    let part = cuts.len() - 1
+    while part > 0 && cuts[part].at > at { part -= 1 }
+    part
+}
+
+priv fn strip_with<H: Highlighter>(mut e: Editor<H>, at: u64) -> Strip {
+    let row = row_of(e.starts, at)
+    cut(mut e, row)
+    Strip { row, part: part_with(e.cuts, at) }
+}
+
+/// The rows on the screen before and after another, if there are any.
+priv fn strip_above<H: Highlighter>(mut e: Editor<H>, s: Strip) -> Option<Strip> {
+    if s.part > 0 { return .Some(Strip { part: s.part - 1, ..s }) }
+    let row = row_above(e.folds, s.row)?
+    cut(mut e, row)
+    .Some(Strip { row, part: e.cuts.len() - 1 })
+}
+
+priv fn strip_below<H: Highlighter>(mut e: Editor<H>, s: Strip) -> Option<Strip> {
+    cut(mut e, s.row)
+    if s.part + 1 < e.cuts.len() { return .Some(Strip { part: s.part + 1, ..s }) }
+    .Some(Strip { row: row_below(e.folds, s.row, e.starts.len())?, part: 0 })
+}
+
+priv fn is_above(a: Strip, b: Strip) -> bool { a.row < b.row || (a.row == b.row && a.part < b.part) }
+
+/// The first row on the screen, if the text still has it.
+priv fn top_strip<H: Highlighter>(mut e: Editor<H>) -> Strip {
+    if e.top >= e.starts.len() { e.top = e.starts.len() - 1; e.top_part = 0 }
+    if fold_over(e.folds, e.top) is .Some(f) { e.top = f.head; e.top_part = 0 }
+    let row = e.top
+    cut(mut e, row)
+    e.top_part = std.num.min<u64>(e.top_part, e.cuts.len() - 1)
+    Strip { row: e.top, part: e.top_part }
+}
+
+priv fn set_top<H: Highlighter>(mut e: Editor<H>, s: Strip) { e.top = s.row; e.top_part = s.part }
+
+/// The cell of byte `at` in its row on the screen, before scrolling sideways.
+priv fn cell_in<H: Highlighter>(e: Editor<H>, s: Strip, cuts: Vec<Cut>, at: u64) -> u64 {
+    let c = cuts[s.part]
+    let col = c.cell
+    let i = c.at
+    while i < at {
+        let g = glyph_at(e.text, i, at, col, e.cells)
+        col += g.width
+        i = g.end
+    }
+    let cell = col - c.cell + (if s.part > 0 { hang(e, s.row) } else { 0 })
+    // Spaces may reach past the edge.
+    if wraps(e) { std.num.min<u64>(cell, e.columns - 1) } else { cell }
+}
+
+/// The byte at a cell of a row on the screen, or the nearest one.
+priv fn byte_in<H: Highlighter>(e: Editor<H>, s: Strip, cuts: Vec<Cut>, cell: u64) -> u64 {
+    let part = std.num.min<u64>(s.part, cuts.len() - 1)
+    let c = cuts[part]
+    let last = part + 1 == cuts.len()
+    let to = if last { caret_end(e, s.row) } else { cuts[part + 1].at }
+    let want = c.cell + cell.saturating_sub(if part > 0 { hang(e, s.row) } else { 0 })
+    let at = byte_at_cell(e.text, c.at, std.num.max<u64>(to, c.at), want, e.cells, c.cell)
+    // The end of a row is the start of the next one.
+    if !last && at >= to { before(e, to) } else { at }
+}
+
+/// Moves the caret to a row on the screen, to the cell that it has or had there.
+priv fn move_to_strip<H: Highlighter>(mut e: Editor<H>, s: Strip) {
+    let here = strip_with(mut e, e.caret())
+    let cell = e.goal ?? cell_in(e, here, e.cuts, e.caret())
+    cut(mut e, s.row)
+    let at = byte_in(e, s, e.cuts, cell)
+    move_to(mut e, at)
+    e.goal = .Some(cell)
+}
+
+/// Moves the caret by one row on the screen. Returns false if there is none, or if rows are lines, whose
+/// keys `tui` handles.
+priv fn step_strip<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
+    if !wraps(e) { return false }
+    let here = strip_with(mut e, e.caret())
+    let next = if down { strip_below(mut e, here) } else { strip_above(mut e, here) }
+    let .Some(to) = next else { return false }
+    move_to_strip(mut e, to)
+    true
+}

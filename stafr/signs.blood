@@ -42,14 +42,19 @@ priv fn signs_shown<H: Highlighter>(e: Editor<H>) -> Vec<Option<LineChange>> {
     let out: Vec<Option<LineChange>> = []
     let low = 0u64
     let high = e.signs.len()
-    let top = e.rows[0] + 1
+    let top = e.rows[0].row + 1
     while low < high {
         let mid = low + (high - low) / 2
         if e.signs[mid].line < top { low = mid + 1 } else { high = mid }
     }
-    for r in e.rows {
+    for i in 0..e.rows.len() {
+        let r = e.rows[i].row
         while low < e.signs.len() && e.signs[low].line < r + 1 { low += 1 }
-        out.push(if low < e.signs.len() && e.signs[low].line == r + 1 { .Some(e.signs[low].change) } else { .None })
+        let sign: Option<LineChange> = if low < e.signs.len() && e.signs[low].line == r + 1 { .Some(e.signs[low].change) } else { .None }
+        // Those for deleted lines are at one edge of a line in several rows.
+        if sign is .Some(.DeletedAbove) && e.rows[i].part > 0 { sign = .None }
+        if sign is .Some(.DeletedBelow) && i + 1 < e.rows.len() && e.rows[i + 1].row == r { sign = .None }
+        out.push(sign)
     }
     out
 }

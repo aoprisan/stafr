@@ -15,6 +15,8 @@ pub enum Question {
     Delete { folder: bool }
     /// Replace what was found in all files?
     ReplaceAll
+    /// Rename in other files too?
+    RenameAll
     /// Bring back unsaved text that an earlier run left?
     Restore
 }
@@ -36,6 +38,8 @@ pub enum Prompt {
     Open
     /// A part of the name of a file in the project.
     Files
+    /// A part of what a command does.
+    Commands
     /// A part of a line in a list of places, such as those where a name is used.
     Places
     /// Text to find in all files of the project.
@@ -112,8 +116,24 @@ pub struct App {
     priv report: Report = Report {}
     pub testing: Testing = Testing {}
     pub test_order: Option<TestOrder> = .None
+    /// What the program wrote. See running.blood.
+    pub output: Output = Output {}
+    pub run_order: Option<RunOrder> = .None
+    /// The file that the linter is fixing, and its text before.
+    priv fixing: Option<(str, str)> = .None
     /// The comparison with the last commit that is wanted next, and what was in use at the last one.
     pub compare: Option<Compare> = .None
+    /// What differs from the last commit in the file in use, as it was at the revision.
+    priv hunks: Hunks = Hunks {}
+    /// The files that are watched for changes on disk.
+    priv watched: Vec<str> = []
+    /// The settings file, or "" if there is no place for it.
+    pub settings_path: str = ""
+    pub settings: Settings = Settings {}
+    /// The colours for the terminal's ground, as of the last draw.
+    priv palette: stafr.Palette = stafr.DARK
+    /// The key of the command that was chosen in the list.
+    priv next_key: Option<tui.KeyEvent> = .None
     priv compared_at: (str, u64, u64)
     /// Counts the times that files on disk may have changed.
     priv disk: u64 = 1
@@ -188,10 +208,15 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
         .Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return .Redraw }
             let action = a.on_key(usual(tui.KeyEvent { code, mods, kind }))
+            if a.next_key.take() is .Some(next) { action = a.press(next) }
             mirror(mut a)
             action
         },
-        .Mouse { kind, button, col, row, mods, .. } => on_mouse(mut a, kind, button, col.to_u64(), row.to_u64(), mods),
+        .Mouse { kind, button, col, row, mods, .. } => {
+            let action = on_mouse(mut a, kind, button, col.to_u64(), row.to_u64(), mods)
+            if a.next_key.take() is .Some(next) { action = a.press(next); mirror(mut a) }
+            action
+        },
         // Another program may have changed files, or made a commit.
         .Focus { gained } => { if gained { a.disk += 1 }; .Redraw },
         .Paste { span } => {
@@ -212,8 +237,14 @@ pub fn App.on_event(mut a: App, event: terminal.Event, rx: [u8]) -> tui.Action n
 priv fn App.on_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
     if !(a.question is .None) { return a.answer(key) }
     a.note = ""
+    if own_key(a, key) is .Some(to) { a.press(to) } else { .Redraw }
+}
+
+/// Handles a key as the program has it, without the user's own.
+fn App.press(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.Fs } {
+    fit(mut a.editor, a.settings)
     let (rev, caret) = (a.editor.revision(), a.editor.caret())
-    let done = a.prompt is .None && (on_tree_toggle(mut a, key) || on_pane_key(mut a, key) || if a.tree.focused { on_tree_key(mut a, key) } else { on_aid_key(mut a, key) })
+    let done = a.prompt is .None && (on_run_key(mut a, key) || on_tree_toggle(mut a, key) || on_pane_key(mut a, key) || if a.tree.focused { on_tree_key(mut a, key) } else { on_aid_key(mut a, key) })
     let action = if done { tui.Action.Redraw } else { a.on_other_key(key) }
     follow_key(mut a, key, rev, caret)
     action
@@ -233,12 +264,17 @@ priv fn App.on_other_key(mut a: App, key: tui.KeyEvent) -> tui.Action needs { st
     }
     if ctrl && key.code == 's' { return a.save(false, .Stay) }
     if ctrl && key.code == 'q' { return quit(mut a) }
-    if key.code == terminal.KEY_F1 + 4 && (key.mods & ~terminal.MOD_SHIFT) == 0 {
-        if key.mods == 0 { run_tests(mut a) } else { stop_tests(mut a) }
+    if ctrl && key.code == ',' { open_settings(mut a); return .Redraw }
+    if (key.mods == terminal.MOD_ALT && key.code == 'x') || (key.mods == (terminal.MOD_CTRL | terminal.MOD_SHIFT) && key.code == 'p') { list_commands(mut a); return .Redraw }
+    if key.mods == terminal.MOD_ALT && key.code == 'z' {
+        a.settings.wrap = !a.settings.wrap
+        a.note = if a.settings.wrap { "Long lines go on in the next row" } else { "Long lines are cut off" }
         return .Redraw
     }
+    if on_test_key(mut a, key) { return .Redraw }
+    if (key.mods == terminal.MOD_ALT && key.code == 'i') || (ctrl && key.code == '.') { fix_file(mut a); return .Redraw }
     if key.mods == terminal.MOD_ALT && key.code == 'l' { a.reload(); return .Redraw }
-    if on_line_key(mut a, key) { return .Redraw }
+    if on_change_key(mut a, key) || on_line_key(mut a, key) { return .Redraw }
     let next = terminal.KEY_F1 + 7
     let only_alt = key.mods == terminal.MOD_ALT
     if (only_alt && key.code == 'n') || (key.code == next && key.mods == 0) {
@@ -346,7 +382,7 @@ pub fn App.ask_path(mut a: App) {
 priv fn App.replacing(a: App) -> bool { a.prompt is .Find { replace: true, .. } || (a.prompt is .Search && a.search.replaces) }
 
 /// Whether the prompt has a list above it.
-priv fn App.has_list(a: App) -> bool { a.prompt is .Files || a.prompt is .Places || a.prompt is .Search }
+priv fn App.has_list(a: App) -> bool { a.prompt is .Files || a.prompt is .Places || a.prompt is .Search || a.prompt is .Commands }
 
 pub fn App.close_prompt(mut a: App) {
     if a.prompt is .Find { .. } && !a.entry.is_empty() { a.last_find = a.entry.text().clone() }
@@ -358,7 +394,7 @@ pub fn App.close_prompt(mut a: App) {
 /// Looks for what is in the prompt, if it is a search or a file name.
 pub fn App.find(mut a: App) {
     if a.prompt is .Search { a.look() }
-    if a.prompt is .Files || a.prompt is .Places { let query = a.entry.text().clone(); a.picker.filter(query) }
+    if a.prompt is .Files || a.prompt is .Places || a.prompt is .Commands { let query = a.entry.text().clone(); a.picker.filter(query) }
     if a.prompt is .Find { from, .. } { let _ = a.editor.find(a.entry.text(), from) }
 }
 
@@ -376,7 +412,7 @@ priv fn App.on_prompt_key(mut a: App, key: tui.KeyEvent) needs { std.sys.Fs } {
         let path = a.entry.text().clone()
         a.close_prompt()
         if path != "" {
-            if is_folder(path) { let _ = open_project(mut a, path) } else { go_to(mut a, Place { path: move path }) }
+            if is_folder(path) { let _ = open_project(mut a, path) } else { let to = read_place(path); go_to(mut a, move to) }
         }
         return
     }
@@ -493,6 +529,10 @@ priv fn App.answer(mut a: App, key: tui.KeyEvent) -> tui.Action needs { std.sys.
             if yes { replace_everywhere(mut a) }
             .Redraw
         },
+        .RenameAll => {
+            if yes { rename_everywhere(mut a) } else { a.aid.renames = [] }
+            .Redraw
+        },
         .None => .Redraw,
     }
 }
@@ -504,6 +544,7 @@ priv fn App.save(mut a: App, overwrite: bool, then: After) -> tui.Action needs {
             forget_found(mut a)
             a.note = "Saved"
             a.disk += 1
+            if a.file.path == a.settings_path { a.read_settings() }
             // It may be new. The tree keeps the keys if it has them.
             follow_file(mut a)
             mirror(mut a)
@@ -560,7 +601,10 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
         .CheckDone { id, outcome } => {
             if id != a.last_check { return .None }
             let root = std.mem.take(mut a.checking)
+            // The hints stay until the linter is done too.
+            let hints = if a.report.root == root && is_clean(outcome) { [f.clone() for f in a.report.found if f.1.hint] } else { [] }
             a.report = report_of(root, outcome)
+            if hints.len() > 0 { a.report.found = hints }
             // It is about every open file of the project.
             swap_out(mut a)
             for p in 0..a.panes.len() {
@@ -572,6 +616,11 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
         .Answered { id, answer } => { on_answer(mut a, id, move answer); mirror(mut a); .Redraw },
         .Found { id, found } => { on_found(mut a, id, move found); .Redraw },
         .Compared(c) => { on_compared(mut a, move c); .Redraw },
+        .OnDisk { paths } => { on_disk(mut a, paths); .Redraw },
+        .Linted { id, hints } => { on_linted(mut a, id, hints); .Redraw },
+        .FixDone { good } => { on_fixed(mut a, good); mirror(mut a); .Redraw },
+        .Wrote { id, text } => { on_wrote(mut a, id, text); .Redraw },
+        .RunDone { id, state } => { on_run_done(mut a, id, state); .Redraw },
         .TestsDone { id, tested } => { on_tested(mut a, id, move tested); .Redraw },
         .NotKept { why } => { a.note = "No copy of unsaved text: $why"; .Redraw },
     }
@@ -581,19 +630,33 @@ pub fn App.on_message(mut a: App, move msg: Msg) -> tui.Action needs { std.sys.F
 priv fn Doc.take_outcome(mut d: Doc, outcome: Outcome) {
     match outcome {
         .Checked { found, unplaced } => {
-            let name = std.path.relative(d.check_root, d.file.path)
-            let here: Vec<stafr.Problem> = []
-            d.elsewhere = .None
-            for (path, problem) in found {
-                if path == name { here.push(problem.clone()); continue }
-                if d.elsewhere is .None { d.elsewhere = .Some(Place { path: std.path.join(d.check_root, path), line: problem.line, column: problem.column }) }
-            }
-            // The check read the saved text. The editor may have moved on.
-            d.editor.set_problems(d.saved, here)
-            d.check_state = summary(here.len(), found.len() - here.len() + unplaced)
+            if is_clean(outcome) && d.has_only_hints() { d.check_state = "No errors"; return }
+            let here = d.show_found(found)
+            d.check_state = summary(here, found.len() - here + unplaced)
         },
         .Failed { why } => { d.check_state = "Check failed: $why" },
     }
+}
+
+priv fn is_clean(outcome: Outcome) -> bool { outcome is .Checked { unplaced: 0, found } && found.len() == 0 }
+
+fn Doc.has_only_hints(d: Doc) -> bool {
+    for p in d.editor.problems() { if !p.hint { return false } }
+    true
+}
+
+/// Shows those that are in this file, and says how many that are.
+fn Doc.show_found(mut d: Doc, found: Vec<(str, stafr.Problem)>) -> u64 {
+    let name = std.path.relative(d.check_root, d.file.path)
+    let here: Vec<stafr.Problem> = []
+    d.elsewhere = .None
+    for (path, problem) in found {
+        if path == name { here.push(problem.clone()); continue }
+        if d.elsewhere is .None { d.elsewhere = .Some(Place { path: std.path.join(d.check_root, path), line: problem.line, column: problem.column }) }
+    }
+    // The check read the saved text. The editor may have moved on.
+    d.editor.set_problems(d.saved, here)
+    here.len()
 }
 
 priv fn summary(here: u64, elsewhere: u64) -> str {
@@ -613,6 +676,7 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     let width = v.width().to_u64()
     let height = v.height().to_u64()
     a.spots.clear()
+    a.palette = if v.theme().mode is .Light { a.settings.light } else { a.settings.dark }
     v.col(tui.Box.fill()) { v =>
         let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
         // The row for the replacement covers one of the rows above the status bar.
@@ -620,25 +684,33 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
         let below = messages + covered + 1
         let rows = if height > below { height - below } else { 1 }
         let left = a.tree_beside(width)
-        v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()) }) { v =>
+        let out = a.output_rows(rows)
+        let high = rows - out
+        v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(high.to_u16()) }) { v =>
             if left > 0 { v.spacer(tui.Sizing.fixed(left.to_u16()), .Fill) }
-            draw_panes(mut v, mut a, Area { x: left, y: 0, wide: width - left, high: rows })
+            draw_panes(mut v, mut a, Area { x: left, y: 0, wide: width - left, high })
         }
+        if out > 0 { v.spacer(.Fill, tui.Sizing.fixed(out.to_u16())) }
         if covered > 0 { v.spacer(.Fill, tui.Sizing.fixed(1)) }
-        if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or("")) }
+        if messages > 0 { draw_message(mut v, a.editor.problem_here().unwrap_or(""), if a.editor.is_hint_here() { a.palette.hint } else { a.palette.problem }) }
         draw_status(mut v, a)
     }
     let messages = if a.editor.problem_count() > 0 && height > 2 * MESSAGE_ROWS + 1 { MESSAGE_ROWS } else { 0 }
     let tree = a.tree_width(width)
     let above = height - std.num.min<u64>(height, messages + 1)
+    let left = if tree < width { tree } else { 0 }
+    let out = a.output_rows(above)
+    if out > 0 { draw_output(mut v, mut a, Area { x: left, y: above - out, wide: width - left, high: out }) }
+    // Alone, the tree leaves the output in sight.
+    let tree_high = if left == 0 { above - out } else { above }
     if tree > 0 && above > 0 {
         let focused = a.tree.focused && a.prompt is .None && a.question is .None
-        draw_tree(mut v, mut a.tree, a.file.path, focused, tree, above)
-        a.spots.push(Spot { area: Area { wide: tree, high: above }, what: .Tree })
-        if tree < width { a.spots.push(Spot { area: Area { x: tree - 1, y: 0, wide: 1, high: above }, what: .TreeEdge }) }
+        draw_tree(mut v, mut a.tree, a.file.path, focused, tree, tree_high, a.palette)
+        a.spots.push(Spot { area: Area { wide: tree, high: tree_high }, what: .Tree })
+        if tree < width { a.spots.push(Spot { area: Area { x: tree - 1, y: 0, wide: 1, high: tree_high }, what: .TreeEdge }) }
     }
-    if a.question is .None && a.prompt is .None && !a.tree.focused {
-        draw_aid(mut v, mut a, above)
+    if a.question is .None && a.prompt is .None && !a.tree.focused && !a.reads_output() {
+        draw_aid(mut v, mut a, above - out)
     }
     // An overlay takes the focus from the text and gives it back.
     let asks_all = a.question is .ReplaceAll
@@ -660,14 +732,13 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
             backdrop: false,
         }) { v =>
             if files > 0 { a.spots.push(Spot { area: Area { x: 0, y, wide: width, high: files }, what: .List }) }
-            if files > 0 { draw_files(mut v, mut a.picker, files) }
+            if files > 0 { draw_files(mut v, mut a.picker, files, a.palette) }
             if !asks_all { draw_prompt(mut v, mut a) }
         }
     }
 }
 
-priv fn draw_message(mut v: tui.View<Msg>, message: str) {
-    let colour = stafr.palette_for<Msg>(v).problem
+priv fn draw_message(mut v: tui.View<Msg>, message: str, colour: tui.Color) {
     v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(MESSAGE_ROWS.to_u16()), padding: tui.Insets.x(1), clip: true }) { v =>
         v.text(message, tui.TextOptions { foreground: colour, width: .Fill, wrap: true })
     }
@@ -679,6 +750,7 @@ priv fn draw_status(mut v: tui.View<Msg>, a: App) {
         .Quit => "Save ${short_name(a)} before quitting? y: save, n: discard, Esc: cancel",
         .Close => "Save ${short_name(a)} before closing it? y: save, n: discard, Esc: cancel",
         .ReplaceAll => replace_question(a),
+        .RenameAll => rename_question(a),
         .Delete { folder } => {
             let name = std.path.file_name(a.target) ?? a.target.clone()
             if folder { "Delete $name and all in it? There is no undo. y: delete, n: cancel" } else { "Delete $name? There is no undo. y: delete, n: cancel" }
@@ -730,7 +802,7 @@ priv fn draw_prompt(mut v: tui.View<Msg>, mut a: App) {
     let row = tui.Box { width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 1 }
     let replacing = a.replacing()
     v.row(row) { v =>
-        v.text(if replacing { if finding { "Find:   " } else { "In files:" } } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else if a.prompt is .Places { "Place:" } else if a.prompt is .Search { "In files:" } else if a.prompt is .Rename || a.prompt is .Move { "Rename:" } else if a.prompt is .Create { "New:" } else { "Go to line:" }, tui.TextOptions { bold: true })
+        v.text(if replacing { if finding { "Find:   " } else { "In files:" } } else if finding { "Find:" } else if a.prompt is .Open { "Open:" } else if a.prompt is .Files { "File:" } else if a.prompt is .Places { "Place:" } else if a.prompt is .Commands { "Do:" } else if a.prompt is .Search { "In files:" } else if a.prompt is .Rename || a.prompt is .Move { "Rename:" } else if a.prompt is .Create { "New:" } else { "Go to line:" }, tui.TextOptions { bold: true })
         tui.text_input(mut v, "prompt", mut a.entry, "", tui.TextInputOptions { disabled: a.in_with })
         v.text(if a.note != "" { a.note } else { hint })
     }

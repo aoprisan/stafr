@@ -214,16 +214,16 @@ test "whatever is edited and hidden, the caret shows and the rows are right" {
             let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
             assert folds_ok(e)
             assert fold_over(e.folds, caret_row(e)) is .None
-            assert e.rows.contains(caret_row(e))
+            assert [s.row for s in e.rows].contains(caret_row(e))
             assert e.caret_cell().1 == app.rt.grid.cursor_row
             // Every row that shows, in order, and as many as fit.
             let all: Vec<u64> = []
             for r in 0..e.starts.len() { if fold_over(e.folds, r) is .None { all.push(r) } }
             let from = 0u64
-            while from < all.len() && all[from] != e.rows[0] { from += 1 }
+            while from < all.len() && all[from] != e.rows[0].row { from += 1 }
             let many = std.num.min<u64>(ROWS.to_u64(), all.len())
             assert e.rows.len() == many && from + many <= all.len()
-            assert e.rows == all[from..from + many].to_vec()
+            assert [s.row for s in e.rows] == all[from..from + many].to_vec()
         }
         true
     }

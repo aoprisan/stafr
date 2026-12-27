@@ -12,6 +12,16 @@ pub struct Ask {
     pub what: Asked
     /// Whether files on disk may have changed since the last question.
     pub reread: bool = false
+    /// Paths and texts of the other files with unsaved changes, for a rename, which may change them too.
+    pub others: Vec<(str, str)> = []
+}
+
+/// What a rename does to one file.
+pub struct Renamed {
+    pub path: str
+    /// The text that the changes are for.
+    pub text: str
+    pub changes: Vec<stafr.Replacement>
 }
 
 pub enum Asked {
@@ -38,7 +48,7 @@ pub enum Answer {
     Places { lines: Vec<str>, places: Vec<Place> }
     /// The bytes of a name that can be renamed.
     CanRename { range: stafr.Range }
-    Rename { changes: Vec<stafr.Replacement> }
+    Rename { files: Vec<Renamed> }
     /// No answer, and why.
     Nothing { why: str }
 }
@@ -72,9 +82,33 @@ priv fn catch_up(mut k: Knowledge, ask: Ask) needs { std.sys.Fs, std.sys.Env } {
     k.text = ask.text.clone()
 }
 
+/// Shows the project what the other files have on the screen. The next question starts from the disk again.
+priv fn show_others(mut k: Knowledge, ask: Ask) {
+    for (path, text) in ask.others { if k.project.files.contains(path) { k.project.show(path, text) } }
+    if ask.others.len() > 0 { k.root = .None }
+}
+
+/// The changes to one file, as the editor has its text: with `\n` where a file has `\r\n`.
+priv fn renamed_in(p: auga.Project, f: auga.FileEdits) -> Renamed {
+    let raw = p.files.get_cloned(f.path) ?? ""
+    let text = if all_crlf(raw) { std.text.replace(raw, "\r\n", "\n") } else { raw.clone() }
+    let changes: Vec<stafr.Replacement> = []
+    let at = 0u64
+    let gone = 0u64
+    for e in f.edits {
+        if text.len() != raw.len() { while at < e.from { 
+            if raw.byte(at) == '\r' { gone += 1 }
+            at += 1
+        } }
+        changes.push(stafr.Replacement { range: stafr.Range { start: e.from - gone, end: e.to - gone }, text: e.text.clone() })
+    }
+    Renamed { path: f.path.clone(), text, changes }
+}
+
 /// Answers one question.
 pub fn Knowledge.answer(mut k: Knowledge, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Env } {
     catch_up(mut k, ask)
+    show_others(mut k, ask)
     let p: view auga.Project = k.project
     match ask.what {
         .Typing { words } => {
@@ -106,14 +140,12 @@ pub fn Knowledge.answer(mut k: Knowledge, ask: Ask) -> Answer needs { std.sys.Fs
             .Places { lines: ["${s.1}  ${below(root, s.0.path)}:${s.0.line}" for s in spots], places: [s.0.clone() for s in spots] }
         },
         .CanRename => {
-            let found = auga.can_rename(p.index, ask.text, ask.at) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
+            let found = auga.can_rename_in(p, ask.path, ask.at) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
             if found is .Some((start, end)) { .CanRename { range: stafr.Range { start, end } } } else { .Nothing { why: "No name here" } }
         },
         .Rename { name } => {
-            let edits = auga.rename(p.index, ask.text, ask.at, name) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
-            let changes: Vec<stafr.Replacement> = []
-            for e in edits { changes.push(stafr.Replacement { range: stafr.Range { start: e.from, end: e.to }, text: e.text.clone() }) }
-            .Rename { changes }
+            let all = auga.rename_in(p, ask.path, ask.at, name) catch { auga.Refused { why } => { return .Nothing { why: why.clone() } } }
+            .Rename { files: [renamed_in(p, f) for f in all] }
         },
     }
 }

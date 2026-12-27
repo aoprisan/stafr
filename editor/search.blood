@@ -226,10 +226,14 @@ priv fn some(count: u64, one: str, more: str) -> str { if count == 1 { "1 $one" 
 
 priv fn replace_question(a: App) -> str {
     let files = found_files(a)
+    "Replace in ${some(a.picker.places.len(), "line", "lines")} of ${some(files.len(), "file", "files")}?${undo_hint(a, files)} y: replace, n: cancel"
+}
+
+/// What to know about undo before changing `files`.
+priv fn undo_hint(a: App, files: Vec<str>) -> str {
     let closed = 0u64
     for f in files { if !a.is_open(f) { closed += 1 } }
-    let undo = if closed == 0 { "" } else if closed == files.len() { " There is no undo." } else { " Undo only works in open files." }
-    "Replace in ${some(a.picker.places.len(), "line", "lines")} of ${some(files.len(), "file", "files")}?$undo y: replace, n: cancel"
+    if closed == 0 { "" } else if closed == files.len() { " There is no undo." } else { " Undo only works in open files." }
 }
 
 /// What to change to replace each match in `text`.
@@ -237,12 +241,17 @@ priv fn changes_in(text: str, query: str, with: str) -> Vec<stafr.Replacement> {
     [stafr.Replacement { range: r, text: with.clone() } for r in stafr.find_ranges(text, query)]
 }
 
-/// Replaces the text in all files that were found. Open files change in their editors, and those that
-/// had nothing unsaved are saved.
+/// Replaces the text in all files that were found.
 priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
     let (query, with) = (a.search.query.clone(), a.with.text().clone())
     let files = found_files(a)
     a.close_prompt()
+    a.note = "Replaced ${change_files(mut a, files) { _path, text => changes_in(text, query, with) }}"
+}
+
+/// Changes files with what `changes` gives for the path and text of each. Open files change in their
+/// editors, and those that had nothing unsaved are saved. Says what was done.
+priv fn change_files(mut a: App, files: Vec<str>, changes: (str, str) -> Vec<stafr.Replacement>) -> str needs { std.sys.Fs } {
     let places = 0u64
     let changed = 0u64
     let failed: Vec<str> = []
@@ -252,10 +261,10 @@ priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
         let written: Option<(File, str)> = .None
         for p in 0..a.panes.len() {
             let .Some(at) = a.panes[p].docs.find_index({ d => d.file.path == path }) else { continue }
-            let changes = changes_in(a.panes[p].docs[at].editor.text(), query, with)
-            let _ = a.panes[p].docs[at].editor.replace_ranges(changes)
+            let list = changes(path, a.panes[p].docs[at].editor.text().to_owned())
+            let _ = a.panes[p].docs[at].editor.replace_ranges(list)
             // The same file in another pane has the same text, and is saved once.
-            if done is .None && changes.len() > 0 && !a.panes[p].docs[at].modified {
+            if done is .None && list.len() > 0 && !a.panes[p].docs[at].modified {
                 let text = a.panes[p].docs[at].editor.text().to_owned()
                 match a.panes[p].docs[at].file.save(text, false) {
                     .Done => { written = .Some((a.panes[p].docs[at].file.clone(), text)) },
@@ -263,7 +272,7 @@ priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
                     .Failed { why } => failed.push("${std.path.file_name(path) ?? path} is not saved: $why"),
                 }
             }
-            done = .Some(changes.len())
+            done = .Some(list.len())
             if written is .Some((file, text)) {
                 a.panes[p].docs[at].file = file.clone()
                 a.panes[p].docs[at].saved = text.clone()
@@ -274,11 +283,11 @@ priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
         if done is .None {
             match move open_file(path) {
                 .Ok((file, text)) => {
-                    let changes = changes_in(text, query, with)
+                    let list = changes(path, text)
                     // Someone else was faster, or it is gone.
-                    if changes.len() == 0 { continue }
-                    match file.save(replaced(text, changes), false) {
-                        .Done => { done = .Some(changes.len()) },
+                    if list.len() == 0 { continue }
+                    match file.save(replaced(text, list), false) {
+                        .Done => { done = .Some(list.len()) },
                         .ChangedOnDisk => failed.push("$path changed just now"),
                         .Failed { why } => failed.push("$path: $why"),
                     }
@@ -292,8 +301,9 @@ priv fn replace_everywhere(mut a: App) needs { std.sys.Fs } {
     a.aid.stale = true
     a.disk += 1
     want_check(mut a)
-    a.note = "Replaced ${some(places, "place", "places")} in ${some(changed, "file", "files")}"
-    if failed.len() > 0 { a.note = "${a.note}. ${failed[0]}${if failed.len() > 1 { ", and ${failed.len() - 1} more" } else { "" }}" }
+    let out = "${some(places, "place", "places")} in ${some(changed, "file", "files")}"
+    if failed.len() == 0 { return out }
+    "$out. ${failed[0]}${if failed.len() > 1 { ", and ${failed.len() - 1} more" } else { "" }}"
 }
 
 /// `text` with the changes made, which are in order.

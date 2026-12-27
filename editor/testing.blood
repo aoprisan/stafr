@@ -5,12 +5,13 @@ pub const TEST: [str; 3] = ["blood", "--json", "test"]
 
 const STOP_HINT: str = "Shift-F5: stop"
 
-/// Tests to run, in the project at `root`. Without one, a running test stops.
-pub struct TestOrder { pub id: u64, pub root: str }
+/// Tests to run, in the project at `root`: those with the full names in `only`, or all if there are none.
+/// Without a project, a running test stops.
+pub struct TestOrder { pub id: u64, pub root: str, pub only: Vec<str> = [] }
 
-/// What failed: a place, where one is known, and a message in one line.
+/// What failed: a place, where one is known, a message in one line, and the full name of the test, if one ran.
 @derive(std.Eq, std.Show)
-pub struct Failure { pub place: Option<Place> = .None, pub message: str }
+pub struct Failure { pub place: Option<Place> = .None, pub message: str, pub name: str = "" }
 
 @derive(std.Eq, std.Show)
 pub enum Tested {
@@ -26,6 +27,8 @@ pub struct Testing {
     /// How it stands, for the status bar.
     pub state: str = ""
     pub failures: Vec<Failure> = []
+    /// The tests of the newest run, or none if it was about all of them.
+    priv only: Vec<str> = []
 }
 
 /// Serves orders until the channel closes. A newer one, or closing the channel, kills a running test.
@@ -34,8 +37,10 @@ pub fn serve_tests(orders: std.sync.Channel<TestOrder>, command: [str], report: 
         let order = try { orders.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         while orders.len() > 0 { if orders.try_recv() is .Ok(newer) { order = newer } }
         if order.root == "" { continue }
+        let words: Vec<str> = [w.clone() for w in command]
+        for name in order.only { words.push(name.clone()) }
         let output = try {
-            run_command(command, order.root) { orders.is_closed() || orders.len() > 0 }?
+            run_command(words, order.root) { orders.is_closed() || orders.len() > 0 }?
         } catch {
             std.sys.IoError { kind, .. } => {
                 report(.TestsDone { id: order.id, tested: .CantRun { why: "can't run ${command[0]}: ${kind.message()}" } })
@@ -73,7 +78,7 @@ priv fn read_tests(json: [u8], root: str) -> Tested needs { std.sys.Fs } {
                 if files is .None { files = .Some([f.clone() for f in list_files(root).files if f.ends_with(".blood")]) }
                 if files is .Some(some) { place = find_test(name, some, root) }
             }
-            failures.push(Failure { place, message: "$name: ${short_detail(detail, stop)}" })
+            failures.push(Failure { place, message: "$name: ${short_detail(detail, stop)}", name })
         }
         .Ran { passed, failures: move failures }
     } catch {
@@ -160,16 +165,70 @@ priv fn one_line(text: str) -> str {
     out
 }
 
-/// Runs the tests of the project, as it is on disk.
-priv fn run_tests(mut a: App) needs { std.sys.Fs } {
+/// Handles the keys for tests. Returns false for any other.
+priv fn on_test_key(mut a: App, key: tui.KeyEvent) -> bool needs { std.sys.Fs } {
+    let f5 = key.code == terminal.KEY_F1 + 4
+    if f5 && key.mods == 0 { run_tests(mut a, []); return true }
+    if f5 && key.mods == terminal.MOD_SHIFT { stop_tests(mut a); return true }
+    if f5 && key.mods == terminal.MOD_CTRL { run_failed(mut a); return true }
+    if key.mods == terminal.MOD_ALT && key.code == 't' { run_nearest(mut a); return true }
+    false
+}
+
+/// Runs the test that the caret is in.
+priv fn run_nearest(mut a: App) needs { std.sys.Fs } {
+    let .Some(name) = test_at(a.editor.text(), a.editor.position().0) else { a.note = "The caret isn't in a test. F5 runs all of them"; return }
+    run_tests(mut a, [name])
+}
+
+/// Runs the tests again that failed the last time.
+priv fn run_failed(mut a: App) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for f in a.testing.failures { if f.name != "" && !names.contains(f.name) { names.push(f.name.clone()) } }
+    if names.len() == 0 { a.note = if a.testing.failures.len() > 0 { "Those didn't compile. F5 runs all tests" } else { "No failed tests to run again" }; return }
+    run_tests(mut a, names)
+}
+
+/// The full name of the test around a line, which counts from 1.
+priv fn test_at(text: str, line: u64) -> Option<str> {
+    let space = ""
+    let name: Option<str> = .None
+    let number = 0u64
+    for line_of_text in text.lines() {
+        let one = line_of_text.clone()
+        number += 1
+        if one.starts_with("namespace ") { space = std.text.trim(one[10..one.len()].clone()) }
+        if number > line { break }
+        let start = "test \""
+        if one.starts_with(start) {
+            let end = start.len()
+            while end < one.len() && one.byte(end) != '"' { end += if one.byte(end) == '\\' { 2 } else { 1 } }
+            name = if end < one.len() { .Some(std.text.replace(std.text.replace(one[start.len()..end].clone(), "\\\"", "\""), "\\\\", "\\")) } else { .None }
+            // All of it is in one line.
+            if one.ends_with("}") && number < line { name = .None }
+        } else if one.starts_with("}") && number < line {
+            name = .None
+        } else if one != "" && !one.starts_with(" ") && !one.starts_with("\t") && !one.starts_with("}") && !one.starts_with("//") {
+            // Another declaration has begun.
+            name = .None
+        }
+    }
+    let .Some(found) = name else { return .None }
+    .Some(if space == "" { found } else { "$space.$found" })
+}
+
+/// Runs the tests of the project, as it is on disk, or only those with the full names in `only`.
+priv fn run_tests(mut a: App, only: Vec<str>) needs { std.sys.Fs } {
     let inside = if a.file.is_none() || a.tree.focused { std.path.join(a.tree.root, "x") } else { a.file.path.clone() }
     let .Some(r) = request_for(inside, 0) else { a.note = "No Blood project here"; return }
     a.testing.last += 1
     a.testing.running = true
-    a.testing.state = "Testing"
+    a.testing.state = if only.len() == 1 { "Testing 1" } else if only.len() > 1 { "Testing ${only.len()}" } else { "Testing" }
     a.testing.root = r.root.clone()
-    a.testing.failures = []
-    a.test_order = .Some(TestOrder { id: a.testing.last, root: r.root.clone() })
+    // Those that aren't run again still failed.
+    a.testing.failures.retain { f => only.len() > 0 && f.name != "" && !only.contains(f.name) }
+    a.testing.only = only.clone()
+    a.test_order = .Some(TestOrder { id: a.testing.last, root: r.root.clone(), only: only.clone() })
     a.note = if unsaved_under(a, r.root) is .Some(_) { "Unsaved changes are not tested" } else { STOP_HINT }
 }
 
@@ -190,8 +249,8 @@ priv fn on_tested(mut a: App, id: u64, move tested: Tested) {
         .Ran { passed, failures } => {
             let failed = failures.len()
             a.testing.state = if failed == 0 { "${some(passed, "test", "tests")} passed" } else { "$failed of ${some(passed + failed, "test", "tests")} failed, Alt-E: list" }
-            a.testing.failures = move failures
+            a.testing.failures.append_move(move failures)
         },
-        .CantRun { why } => { a.testing.state = "Not tested: $why" },
+        .CantRun { why } => { a.testing.state = if a.testing.only.len() == 1 && why == "there are no tests" { "Not tested: not on disk yet, save first" } else { "Not tested: $why" } },
     }
 }

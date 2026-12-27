@@ -1,0 +1,181 @@
+/// Everything the program can do, with the key for it. The command list and own keys come from here.
+///
+/// A command is the key that does it. So the list, an own key and the key itself always do the same.
+namespace editor
+
+/// What the settings call it, what the list says, and its key. Of several keys, this is one that every
+/// terminal can send, if there is one.
+const COMMANDS: [(str, str, str); 74] = [
+    ("save", "Save", "ctrl-s"),
+    ("find-file", "Find a file by its name", "ctrl-p"),
+    ("open", "Open a file or folder", "ctrl-o"),
+    ("new-file", "New file", "ctrl-n"),
+    ("reload", "Load the file from disk again", "alt-l"),
+    ("settings", "Settings", "ctrl-,"),
+    ("quit", "Quit", "ctrl-q"),
+    ("tree", "Go to the project tree, or back", "ctrl-e"),
+    ("show-tree", "Show or hide the project tree", "ctrl-b"),
+    ("close-tab", "Close the tab", "ctrl-w"),
+    ("reopen-tab", "Open the tab again that was closed last", "alt-shift-t"),
+    ("next-tab", "Next tab", "ctrl-pagedown"),
+    ("previous-tab", "Previous tab", "ctrl-pageup"),
+    ("last-tab", "The tab used before this one", "ctrl-tab"),
+    ("split-right", "Split to the right", "ctrl-\\"),
+    ("split-down", "Split down", "alt--"),
+    ("next-pane", "Next pane", "f6"),
+    ("previous-pane", "Previous pane", "shift-f6"),
+    ("run", "Run the program", "f7"),
+    ("stop", "Stop the program", "shift-f7"),
+    ("output", "Go to what the program wrote, or close that", "alt-j"),
+    ("test", "Run all tests", "f5"),
+    ("test-here", "Run the test at the caret", "alt-t"),
+    ("test-failed", "Run the failed tests again", "ctrl-f5"),
+    ("stop-tests", "Stop the tests", "shift-f5"),
+    ("next-error", "Next error", "f8"),
+    ("previous-error", "Previous error", "shift-f8"),
+    ("errors", "List all errors and failed tests", "alt-e"),
+    ("fix", "Fix what the linter found in this file", "alt-i"),
+    ("next-change", "Next change since the last commit", "alt-g"),
+    ("previous-change", "Previous change since the last commit", "alt-shift-g"),
+    ("old-text", "Show what was here in the last commit", "alt-o"),
+    ("put-back", "Put back what was here in the last commit", "alt-u"),
+    ("find", "Find", "ctrl-f"),
+    ("find-everywhere", "Find in all files", "ctrl-shift-f"),
+    ("find-next", "Next match", "f3"),
+    ("find-previous", "Previous match", "shift-f3"),
+    ("replace", "Find and replace", "ctrl-r"),
+    ("go-to-line", "Go to a line", "ctrl-g"),
+    ("bracket", "Go to the matching bracket", "alt-m"),
+    ("complete", "List what can be written here", "ctrl-space"),
+    ("finish-word", "Finish the word from words in the file", "alt-/"),
+    ("meaning", "Say what the name at the caret means", "f1"),
+    ("declaration", "Go to where the name is declared", "f12"),
+    ("back", "Go back to where you were before that", "alt-,"),
+    ("uses", "List where the name is used", "shift-f12"),
+    ("rename", "Rename what is at the caret", "f2"),
+    ("symbols", "List what the project declares", "f4"),
+    ("undo", "Undo", "ctrl-z"),
+    ("redo", "Redo", "ctrl-y"),
+    ("copy", "Copy", "ctrl-c"),
+    ("cut", "Cut", "ctrl-x"),
+    ("paste", "Paste", "ctrl-v"),
+    ("select-all", "Select all", "ctrl-a"),
+    ("select-line", "Select the line", "ctrl-l"),
+    ("indent", "Indent the lines", "ctrl-]"),
+    ("unindent", "Unindent the lines", "ctrl-["),
+    ("line-up", "Move the line up", "alt-up"),
+    ("line-down", "Move the line down", "alt-down"),
+    ("copy-line-up", "Copy the line up", "alt-shift-up"),
+    ("copy-line-down", "Copy the line down", "alt-shift-down"),
+    ("delete-line", "Delete the line", "ctrl-shift-k"),
+    ("line-below", "Start a line below", "ctrl-enter"),
+    ("line-above", "Start a line above", "ctrl-shift-enter"),
+    ("comment", "Comment the lines out, or back in", "ctrl-/"),
+    ("next-word", "Add a caret at the next place with this text", "ctrl-d"),
+    ("every-word", "Add a caret at every place with this text", "alt-a"),
+    ("caret-above", "Add a caret above", "ctrl-alt-up"),
+    ("caret-below", "Add a caret below", "ctrl-alt-down"),
+    ("hide", "Hide the block, or show it again", "f9"),
+    ("hide-all", "Hide all blocks, or show them again", "shift-f9"),
+    ("wrap", "Wrap long lines, or show each in one row", "alt-z"),
+    ("delete-word", "Delete the word before the caret", "alt-backspace"),
+    ("commands", "List everything that stafr can do", "alt-x"),
+]
+
+const KEY_NAMES: [(str, u32); 14] = [
+    ("enter", terminal.KEY_ENTER), ("tab", terminal.KEY_TAB), ("esc", terminal.KEY_ESCAPE), ("backspace", terminal.KEY_BACKSPACE),
+    ("delete", terminal.KEY_DELETE), ("insert", terminal.KEY_INSERT), ("left", terminal.KEY_LEFT), ("right", terminal.KEY_RIGHT),
+    ("up", terminal.KEY_UP), ("down", terminal.KEY_DOWN), ("pageup", terminal.KEY_PAGE_UP), ("pagedown", terminal.KEY_PAGE_DOWN),
+    ("home", terminal.KEY_HOME), ("end", terminal.KEY_END),
+]
+
+/// Reads a key such as `ctrl-shift-k`, `alt--` or `f7`.
+priv fn parse_key(name: str) -> Option<tui.KeyEvent> {
+    let mods = 0u8
+    let rest = std.text.lower(name)
+    loop {
+        let before = rest.len()
+        for (word, mod) in [("ctrl-", terminal.MOD_CTRL), ("alt-", terminal.MOD_ALT), ("shift-", terminal.MOD_SHIFT)] {
+            if rest.starts_with(word) && rest.len() > word.len() { mods |= mod; rest = rest[word.len()..rest.len()].clone() }
+        }
+        if rest.len() == before { break }
+    }
+    for (word, code) in KEY_NAMES { if rest == word { return .Some(tui.KeyEvent { code, mods }) } }
+    if rest == "space" { return .Some(tui.KeyEvent { code: ' ', mods }) }
+    if rest.len() > 1 && rest.byte(0) == 'f' && std.text.is_ascii_digit(rest.byte(1)) {
+        let number = std.text.parse_u64(rest[1..rest.len()]) ?? { return .None }
+        return if number >= 1 && number <= 12 { .Some(tui.KeyEvent { code: terminal.KEY_F1 + (number - 1).to_u32(), mods }) } else { .None }
+    }
+    if rest == "" || std.text.char_count(rest) != 1 { return .None }
+    // A letter alone is for typing.
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 { return .None }
+    .Some(tui.KeyEvent { code: std.text.decode_char(rest, 0).c, mods })
+}
+
+/// One form for keys that terminals send in two, as Alt-Shift-G.
+priv fn plain_key(key: tui.KeyEvent) -> tui.KeyEvent {
+    let out = tui.KeyEvent { code: key.code, mods: key.mods }
+    if (key.mods & terminal.MOD_ALT) != 0 && key.code >= 'A' && key.code <= 'Z' { out.code += 32; out.mods |= terminal.MOD_SHIFT }
+    out
+}
+
+priv fn same_key(a: tui.KeyEvent, b: tui.KeyEvent) -> bool {
+    let (x, y) = (plain_key(a), plain_key(b))
+    x.code == y.code && x.mods == y.mods
+}
+
+/// The key of the command called `id`.
+priv fn key_of(id: str) -> Option<tui.KeyEvent> {
+    for (name, _, key) in COMMANDS { if name == id { return parse_key(key) } }
+    .None
+}
+
+/// A key as people write it: `Ctrl-Shift-K`.
+priv fn show_key(key: tui.KeyEvent) -> str {
+    let k = plain_key(key)
+    let out = ""
+    if (k.mods & terminal.MOD_CTRL) != 0 { out.push("Ctrl-") }
+    if (k.mods & terminal.MOD_ALT) != 0 { out.push("Alt-") }
+    if (k.mods & terminal.MOD_SHIFT) != 0 { out.push("Shift-") }
+    if k.code >= terminal.KEY_F1 && k.code < terminal.KEY_F1 + 12 { out.push("F${k.code - terminal.KEY_F1 + 1}"); return out }
+    if k.code == ' ' { out.push("Space"); return out }
+    for (word, code) in KEY_NAMES {
+        if code != k.code { continue }
+        out.push(if word == "pageup" { "Page Up" } else if word == "pagedown" { "Page Down" } else { "${std.text.upper(word[0..1])}${word[1..word.len()]}" })
+        return out
+    }
+    out.push(std.text.upper(std.text.from_scalar(k.code)))
+    out
+}
+
+/// The key that an own key stands for, or nothing if it is turned off.
+priv fn own_key(a: App, key: tui.KeyEvent) -> Option<tui.KeyEvent> {
+    for (own, to) in a.settings.keys {
+        if same_key(own, key) { return if to is .Some(k) { .Some(tui.KeyEvent { kind: key.kind, ..k }) } else { .None } }
+    }
+    .Some(key)
+}
+
+/// Lists all commands. Enter does the chosen one.
+priv fn list_commands(mut a: App) {
+    let titles: Vec<str> = []
+    let keys: Vec<str> = []
+    for (_, title, key) in COMMANDS {
+        let .Some(own) = parse_key(key) else { continue }
+        titles.push(title.clone())
+        let shown = show_key(own)
+        // An own key says more than the one it replaces.
+        for (mine, to) in a.settings.keys { if to is .Some(k) && same_key(k, own) { shown = show_key(mine) } }
+        keys.push(shown)
+    }
+    a.picker = Picker { files: titles, keys }
+    a.prompt = .Commands
+    a.entry = tui.TextInputState.single_line()
+    a.picker.filter("")
+}
+
+/// Notes the key of command `at` in the list as the next one to handle.
+priv fn choose_command(mut a: App, at: u64) {
+    a.close_prompt()
+    a.next_key = parse_key(COMMANDS[at].2)
+}

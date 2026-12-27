@@ -1,0 +1,92 @@
+/// Notices when another program changes an open file, away from the thread that draws and reads keys.
+namespace editor
+
+/// How often to look.
+pub const WATCH_NS: u64 = 1_000_000_000
+
+/// What tells one version of a file on disk from another, without reading it. `None` if there is none.
+priv fn stamp(path: str) -> Option<(i64, u64, u64)> needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .None }
+    .Some((s.modified.ns, s.len, s.inode))
+}
+
+priv struct Seen { path: str, stamp: Option<(i64, u64, u64)> }
+
+/// Looks at the files that `lists` names, a newer list in place of the one before, until it closes.
+/// `report` runs on this thread.
+pub fn serve_watch(lists: std.sync.Channel<Vec<str>>, gap_ns: u64, report: |move Msg| -> ()) needs { std.sys.Fs } {
+    // One that is new here may have changed since it was read. Hearing of it twice does no harm.
+    let seen: Vec<Seen> = []
+    loop {
+        match move lists.recv_timeout(gap_ns) {
+            .Ok(newer) => {
+                let now: Vec<Seen> = []
+                for path in newer {
+                    let known: Option<(i64, u64, u64)> = if seen.find_index({ s => s.path == path }) is .Some(i) { seen[i].stamp } else { .Some((0, 0, 0)) }
+                    now.push(Seen { path: path.clone(), stamp: known })
+                }
+                seen = move now
+            },
+            .Err(.Timeout) => {},
+            .Err(.Closed) => return,
+        }
+        let changed: Vec<str> = []
+        for s in mut seen {
+            let now = stamp(s.path)
+            if s.stamp == now { continue }
+            s.stamp = now
+            changed.push(s.path.clone())
+        }
+        if changed.len() > 0 { report(.OnDisk { paths: move changed }) }
+    }
+}
+
+/// The files to watch, if they aren't those of the last time.
+pub fn App.to_watch(mut a: App) -> Option<Vec<str>> {
+    let paths: Vec<str> = []
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            let path = a.path_of(p, at)
+            if path != "" && !paths.contains(path) { paths.push(move path) }
+        }
+    }
+    if a.settings_path != "" && !paths.contains(a.settings_path) { paths.push(a.settings_path.clone()) }
+    if paths == a.watched { return .None }
+    a.watched = paths.clone()
+    .Some(move paths)
+}
+
+/// Loads the files at `paths` that are open and have no unsaved changes, and says so of those that do.
+priv fn on_disk(mut a: App, paths: Vec<str>) needs { std.sys.Fs } {
+    if paths.contains(a.settings_path) { a.read_settings() }
+    let loaded: Vec<str> = []
+    let kept: Vec<str> = []
+    let mine = a.file.path.clone()
+    swap_out(mut a)
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() {
+            let path = a.panes[p].docs[at].file.path.clone()
+            if path == "" || !paths.contains(path) { continue }
+            let .Ok((file, text)) = open_file(a.panes[p].docs[at].file.name) else { continue }
+            // A file that is gone may only be on its way back. Saving asks what to do.
+            if file.is_new() || file.same_disk(a.panes[p].docs[at].file) { continue }
+            if a.panes[p].docs[at].modified {
+                if !kept.contains(path) { kept.push(move path) }
+                continue
+            }
+            a.panes[p].docs[at].editor.set_text(text)
+            a.panes[p].docs[at].file = move file
+            a.panes[p].docs[at].saved = move text
+            if !loaded.contains(path) { loaded.push(move path) }
+        }
+    }
+    swap_in(mut a)
+    if loaded.len() == 0 && kept.len() == 0 { return }
+    a.disk += 1
+    a.aid.stale = true
+    if loaded.contains(mine) { forget_aid(mut a) }
+    if loaded.len() > 0 && !a.file.is_none() { want_check(mut a) }
+    a.note = if kept.len() > 0 { "${name_of(kept[0])} changed on disk too. Alt-L loads it" } else if loaded.len() == 1 { "${name_of(loaded[0])} changed on disk and was loaded" } else { "${loaded.len()} files changed on disk and were loaded" }
+}
+
+priv fn name_of(path: str) -> str { std.path.file_name(path) ?? path.clone() }

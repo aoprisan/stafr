@@ -1,0 +1,104 @@
+/// Typing brackets and quotes with their partners.
+namespace stafr
+
+/// Whether typing an opening bracket or a quote also puts in the closing one, or puts both around what is
+/// selected. Off unless this turns it on.
+pub fn Editor.set_pairs<H: Highlighter>(mut e: Editor<H>, on: bool) { e.pairs = on }
+
+/// What closes `c`, and whether it is put in without a selection. An apostrophe is often just that.
+priv fn closer_of(c: u32) -> Option<(str, bool)> {
+    match c {
+        '(' => .Some((")", true)),
+        '[' => .Some(("]", true)),
+        '{' => .Some(("}", true)),
+        '"' => .Some(("\"", true)),
+        '\'' => .Some(("'", false)),
+        '`' => .Some(("`", false)),
+        _ => .None,
+    }
+}
+
+/// Whether bytes `at - 1` and `at` are a pair with nothing in it.
+priv fn in_pair(text: str, at: u64) -> bool {
+    if at == 0 || at >= text.len() { return false }
+    if closer_of(text.byte(at - 1).to_u32()) is .Some((closer, true)) { closer.byte(0) == text.byte(at) } else { false }
+}
+
+/// Whether a partner is of use at `at`: not right before a word, nor for a quote that ends something.
+priv fn wants_partner(text: str, at: u64, c: u32) -> bool {
+    if at < text.len() && !std.text.contains(" \t\r\n)]},;:", std.text.from_scalar(std.text.decode_char(text, at).c)) { return false }
+    if c != '"' || at == 0 { return at == 0 || text.byte(at - 1) != '\\' }
+    let last = text.byte(at - 1)
+    last != '"' && last != '\\' && !is_word_byte(last)
+}
+
+/// Types a bracket or quote as a pair, or passes one that is there already. Returns false if it should be
+/// typed like any other character.
+priv fn type_pair<H: Highlighter>(mut e: Editor<H>, c: u32) -> bool {
+    if !e.pairs { return false }
+    let (list, main) = all_carets(e)
+    let (picked, bare) = (0u64, 0u64)
+    let passes = c == ')' || c == ']' || c == '}' || c == '"'
+    for one in list {
+        if one.from != one.at { picked += 1 } else { bare += 1 }
+        let there = one.at < e.text.len() && e.text.byte(one.at).to_u32() == c && !(one.at > 0 && e.text.byte(one.at - 1) == '\\')
+        if one.from != one.at || !there { passes = false }
+    }
+    if passes {
+        for one in mut list { one.at += 1; one.from = one.at }
+        put_carets(mut e, list, main)
+        return true
+    }
+    if c == '}' && close_below(mut e) { return true }
+    let .Some((closer, alone)) = closer_of(c) else { return false }
+    let opener = std.text.from_scalar(c)
+    if bare == 0 {
+        let texts = ["$opener${e.text[left_of(one)..right_of(one)]}$closer" for one in list]
+        write_at(mut e, list, texts, .Other)
+        // The same text stays selected, now two bytes further for each pair before it.
+        for i in 0..list.len() { list[i].from += 2 * i + 1; list[i].at += 2 * i + 1 }
+        put_carets(mut e, list, main)
+        return true
+    }
+    if picked > 0 || !alone { return false }
+    for one in list { if !wants_partner(e.text, one.at, c) { return false } }
+    let typing: Typing = .Typed { space: false }
+    write_at(mut e, list, ["$opener$closer" for _one in list], typing)
+    step_back(mut e, [1 for _one in list])
+    e.steps.last = typing
+    true
+}
+
+/// Typing `}` in an empty last line of a block that is closed already goes past that bracket and takes the
+/// empty line away. That is how a block ends whose bracket came with the opening one.
+priv fn close_below<H: Highlighter>(mut e: Editor<H>) -> bool {
+    let row = caret_row(e)
+    if e.more.len() > 0 || e.anchor is .Some(_) || row + 1 >= e.starts.len() || !is_blank(e, row) { return false }
+    let at = code_start(e, row + 1)
+    if at >= e.text.len() || e.text.byte(at) != '}' || cells_between(e.text, e.starts[row + 1], at, e.cells) + e.cells.tab != cells_between(e.text, e.starts[row], code_start(e, row), e.cells) { return false }
+    let from = e.starts[row]
+    let to = from + at - e.starts[row + 1] + 1
+    write_at(mut e, [Caret { from, at: e.starts[row + 1] }], [""], .Other)
+    e.goto(to)
+    true
+}
+
+/// Deletes both parts of the empty pair around each caret. Returns false if one isn't in such a pair.
+priv fn erase_pair<H: Highlighter>(mut e: Editor<H>) -> bool {
+    if !e.pairs { return false }
+    let (list, _) = all_carets(e)
+    for one in mut list {
+        if one.from != one.at || !in_pair(e.text, one.at) { return false }
+        one = Caret { from: one.at - 1, at: one.at + 1 }
+    }
+    write_at(mut e, list, ["" for _one in list], .Other)
+    true
+}
+
+/// Moves each caret back by some bytes, right after an edit put it there.
+priv fn step_back<H: Highlighter>(mut e: Editor<H>, by: Vec<u64>) {
+    let (list, main) = all_carets(e)
+    if list.len() != by.len() { return }
+    for i in 0..list.len() { list[i].at -= by[i]; list[i].from = list[i].at }
+    put_carets(mut e, list, main)
+}

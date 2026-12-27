@@ -181,7 +181,7 @@ pub fn Editor.add_row<H: Highlighter>(mut e: Editor<H>, down: bool) -> bool {
     let c = if down { list[list.len() - 1] } else { list[0] }
     let row = row_of(e.starts, c.at)
     let .Some(to) = (if down { row_below(e.folds, row, e.starts.len()) } else { row_above(e.folds, row) }) else { return false }
-    let at = byte_at_cell(e.text, e.starts[to], caret_end(e, to), cells_between(e.text, e.starts[row], c.at, e.method), e.method)
+    let at = byte_at_cell(e.text, e.starts[to], caret_end(e, to), cells_between(e.text, e.starts[row], c.at, e.cells), e.cells)
     add_caret(mut e, Caret { from: at, at })
 }
 
@@ -246,18 +246,21 @@ priv fn edit_carets<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) -> bool
     let typing: Typing = .Other
     let ctrl = key.mods == terminal.MOD_CTRL
     if key.code == terminal.KEY_ENTER && (key.mods & terminal.MOD_CTRL) == 0 {
-        texts = [line_break(e, left_of(c)) for c in list]
+        e.new_line()
+        return true
+    } else if (types_text(key) && type_pair(mut e, key.code)) || (key.code == terminal.KEY_BACKSPACE && key.mods == 0 && erase_pair(mut e)) {
+        return true
     } else if key.code == terminal.KEY_TAB && key.mods == terminal.MOD_SHIFT {
         e.unindent()
         return true
     } else if key.code == terminal.KEY_TAB && key.mods == 0 {
         for c in list { if std.text.contains(e.text[left_of(c)..right_of(c)], "\n") { e.indent(); return true } }
-        texts = ["    " for _c in list]
+        texts = [step_of(e) for _c in list]
     } else if types_text(key) {
         typing = .Typed { space: key.code == ' ' }
         for i in 0..list.len() {
             texts.push(std.text.from_scalar(key.code))
-            if key.code == '}' && list[i].from == list[i].at && e.closes_block_at(list[i].at) { list[i].from -= TAB_WIDTH }
+            if key.code == '}' && list[i].from == list[i].at && e.closes_block_at(list[i].at) { list[i].from -= e.cells.tab }
         }
     } else {
         let word = ctrl && key.code == 'w'

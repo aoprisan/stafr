@@ -15,12 +15,12 @@ pub fn Editor.byte_at<H: Highlighter>(e: Editor<H>, column: u64, row: u64) -> u6
     byte_in_row(e, column, e.rows[std.num.min<u64>(row, e.rows.len() - 1)])
 }
 
-priv fn byte_in_row<H: Highlighter>(e: Editor<H>, column: u64, row: u64) -> u64 {
+priv fn byte_in_row<H: Highlighter>(e: Editor<H>, column: u64, shown: Strip) -> u64 {
     // The text may have changed since it was drawn.
-    let r = std.num.min<u64>(row, e.starts.len() - 1)
+    let s = Strip { row: std.num.min<u64>(shown.row, e.starts.len() - 1), part: shown.part }
     let gutter = gutter_width(e.starts.len())
     let cell = if column > gutter { e.left + column - gutter } else { 0 }
-    byte_at_cell(e.text, e.starts[r], caret_end(e, r), cell, e.method)
+    byte_in(e, s, cuts_of(e, s.row), cell)
 }
 
 /// Handles a press of the button: places the caret, or selects the word (`clicks` is 2) or the line
@@ -43,9 +43,9 @@ pub fn Editor.drag_to<H: Highlighter>(mut e: Editor<H>, column: u64, row: i64) {
     if e.rows.len() == 0 { return }
     let (first, last) = (e.rows[0], e.rows[e.rows.len() - 1])
     let at = if row < 0 {
-        byte_in_row(e, column, row_above(e.folds, first) ?? first)
+        byte_in_row(e, column, strip_above(mut e, first) ?? first)
     } else if row.to_u64() >= e.page {
-        byte_in_row(e, column, row_below(e.folds, last, e.starts.len()) ?? last)
+        byte_in_row(e, column, strip_below(mut e, last) ?? last)
     } else {
         e.byte_at(column, row.to_u64())
     }
@@ -100,22 +100,24 @@ priv fn word_around<H: Highlighter>(e: Editor<H>, at: u64) -> Range {
 /// it is, and may be out of sight until it moves.
 pub fn Editor.scroll<H: Highlighter>(mut e: Editor<H>, rows: i64) {
     e.away = true
-    if e.top >= e.starts.len() { e.top = e.starts.len() - 1 }
+    let top = top_strip(mut e)
     if rows < 0 {
-        for _i in 0..(-rows).to_u64() { e.top = row_above(e.folds, e.top) ?? { break } }
+        for _i in 0..(-rows).to_u64() { top = strip_above(mut e, top) ?? { break } }
     } else {
         // Drawing never leaves empty rows at the end.
-        for _i in 0..rows.to_u64() { e.top = row_below(e.folds, e.top, e.starts.len()) ?? { break } }
+        for _i in 0..rows.to_u64() { top = strip_below(mut e, top) ?? { break } }
     }
+    set_top(mut e, top)
 }
 
 /// Moves what is on the screen sideways, as far as the longest line on it.
 pub fn Editor.scroll_sideways<H: Highlighter>(mut e: Editor<H>, cells: i64) {
+    if wraps(e) { return }
     e.away = true
     if cells < 0 { e.left -= std.num.min<u64>(e.left, (-cells).to_u64()); return }
     let widest = 0u64
-    for r in e.rows {
-        if r < e.starts.len() { widest = std.num.max<u64>(widest, cells_between(e.text, e.starts[r], line_end(e.text, e.starts, r), e.method)) }
+    for (r, _) in [(s.row, s.part) for s in e.rows] {
+        if r < e.starts.len() { widest = std.num.max<u64>(widest, cells_between(e.text, e.starts[r], line_end(e.text, e.starts, r), e.cells)) }
     }
     e.left = std.num.max<u64>(e.left, std.num.min<u64>(e.left + cells.to_u64(), widest - std.num.min<u64>(widest, 1)))
 }
@@ -127,6 +129,11 @@ pub fn Editor.look_like<H: Highlighter>(mut e: Editor<H>, other: Editor<H>) {
     e.spots = other.spots.clone()
     e.signs = other.signs.clone()
     e.top = other.top
+    e.top_part = other.top_part
+    e.wrap = other.wrap
+    e.columns = other.columns
+    e.cells = other.cells
+    e.pairs = other.pairs
     e.left = other.left
     e.away = other.away
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+Renaming in all files, running the program, the linter and settings. Still for Blood 0.0.23.
+
+**The editor**
+- Renames functions, types, constants, fields and variants in all files of the project, with F2 as before. It asks first, and refuses if it can't be sure of every place.
+- Runs the program with F7 and shows what it writes under the text. Enter goes to the place that a line names.
+- Shows what `blood lint` finds after a check without errors, and Alt-I fixes what can be fixed.
+- Runs only the test at the caret with Alt-T, and those that failed with Ctrl-F5.
+- Goes through the changes since the last commit with Alt-G. Alt-O shows what was there, and Alt-U puts it back.
+- Lists all commands with their keys: Alt-X, or Ctrl-P twice.
+- Has a settings file for keys, colours, the tab width, wrapping and pairs. Ctrl-, opens it.
+- Shows long lines in several rows, with Alt-Z.
+- Types the closing bracket or quote with the opening one, and puts them around what is selected. The setting `pairs = false` turns this off.
+- Shows the new text when another program changes an open file, unless it has unsaved changes.
+- `stafr FILE:12:5` goes to a line and column.
+
+**The widget**
+- `Palette` has a new field `hint`. A program with its own palette must set it.
+- New: `set_wrap`, `set_pairs` and `set_tab_width`. Without them, all is as before.
+- New: a `Problem` can be only a `hint`, which has its own colour, and `is_hint_here` tells whether the one at the caret is.
+
 ## 0.6.0
 
 Tabs, panes, the mouse, several carets, Git and tests. Still for Blood 0.0.23.

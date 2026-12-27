@@ -477,7 +477,7 @@ priv fn draw_panes(mut v: tui.View<Msg>, mut a: App, room: Area) {
         if i > 0 {
             let edge = Area { x: areas[i].1.x - 1, y: room.y, wide: 1, high: room.high }
             a.spots.push(Spot { area: edge, what: .Edge { pane: areas[i].0, upper: false } })
-            let colour = stafr.palette_for<Msg>(v).gutter
+            let colour = a.palette.gutter
             v.col(tui.Box { width: tui.Sizing.fixed(1), height: .Fill }) { v => for _y in 0..room.high { v.text("│", tui.TextOptions { foreground: colour }) } }
         }
         let (from, to) = (i, end)
@@ -490,10 +490,12 @@ priv fn draw_panes(mut v: tui.View<Msg>, mut a: App, room: Area) {
                 if pane == a.pane {
                     a.text_area = text
                     // The one in use always has the same key, so that it keeps the focus.
-                    stafr.editor(mut v, "code", mut a.editor, text.wide, text.high)
+                    fit(mut a.editor, a.settings)
+                    stafr.editor(mut v, "code", mut a.editor, text.wide, text.high, .Some(a.palette))
                 } else {
                     let at = a.panes[pane].at
-                    stafr.editor(mut v, "pane", mut a.panes[pane].docs[at].editor, text.wide, text.high, .None, false)
+                    fit(mut a.panes[pane].docs[at].editor, a.settings)
+                    stafr.editor(mut v, "pane", mut a.panes[pane].docs[at].editor, text.wide, text.high, .Some(a.palette), false)
                 }
             }
         }
@@ -503,7 +505,7 @@ priv fn draw_panes(mut v: tui.View<Msg>, mut a: App, room: Area) {
 
 /// Draws the row of tabs in the first row of `area`, moved along so that the one that shows is there.
 priv fn draw_tabs(mut v: tui.View<Msg>, mut a: App, pane: u64, area: Area) {
-    let palette = stafr.palette_for<Msg>(v)
+    let palette = a.palette
     let names = tab_names(a, pane)
     let at = a.panes[pane].at
     // A space, the name, another one, the sign to close it and one more.

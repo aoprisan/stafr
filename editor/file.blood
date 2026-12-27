@@ -100,3 +100,6 @@ pub fn File.language(f: File) -> str { if f.name.ends_with(".blood") { "blood" }
 
 /// Whether there is nothing on disk yet.
 pub fn File.is_new(f: File) -> bool { f.disk is .None }
+
+/// Whether both last saw the same on disk.
+pub fn File.same_disk(f: File, other: File) -> bool { f.disk == other.disk }

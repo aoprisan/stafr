@@ -12,6 +12,8 @@ pub struct Request {
     pub root: str
     /// The file, relative to `root`, as the compiler names it.
     pub path: str
+    /// Fixes what the linter can in the file, instead of a check.
+    pub fixes: bool = false
 }
 
 @derive(std.Eq, std.Show)
@@ -29,8 +31,16 @@ pub enum Msg {
     Found { id: u64, found: Findings }
     /// From git.blood.
     Compared(Compared)
+    /// These open files are different on disk now.
+    OnDisk { paths: Vec<str> }
     /// From testing.blood.
     TestsDone { id: u64, tested: Tested }
+    /// From lint.blood: what the linter found after a check without errors, and that it fixed a file.
+    Linted { id: u64, hints: Hints }
+    FixDone { good: bool }
+    /// From running.blood.
+    Wrote { id: u64, text: str }
+    RunDone { id: u64, state: str }
     /// Unsaved text can't be kept.
     NotKept { why: str }
 }
@@ -57,12 +67,21 @@ priv fn folder_with(path: str, markers: [str]) -> Option<str> needs { std.sys.Fs
 pub const CHECK: [str; 4] = ["blood", "--json", "check", "--all-errors"]
 
 /// Serves requests until the channel closes. A newer request, or closing the channel, kills a
-/// running check. `command` is the program and its arguments. `report` runs on this thread.
-pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], report: |move Msg| -> ()) needs { std.sys.Process } {
+/// running check. `command` is the program and its arguments. After a check without errors, `lint` runs, if it has any
+/// words. `report` runs on this thread.
+pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], lint: [str], report: |move Msg| -> ()) needs { std.sys.Process } {
     loop {
         let request = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         // Only the newest one matters.
-        while requests.len() > 0 { if requests.try_recv() is .Ok(newer) { request = newer } }
+        while requests.len() > 0 && !request.fixes { if requests.try_recv() is .Ok(newer) { request = newer } }
+        if request.fixes {
+            let words: Vec<str> = [w.clone() for w in FIX]
+            words.push(request.path.clone())
+            // Not cut short, so that no file is half written.
+            let good = try { let _ = run_command(words, request.root) { false }?; true } catch { std.sys.IoError { .. } => false }
+            report(.FixDone { good })
+            continue
+        }
         let output = try {
             run_command(command, request.root) { requests.is_closed() || requests.len() > 0 }?
         } catch {
@@ -72,7 +91,19 @@ pub fn serve_checks(requests: std.sync.Channel<Request>, command: [str], report:
             },
         }
         // An exit code of 1 only means that there are errors. The output says the rest.
-        if output is .Some((json, _)) { report(.CheckDone { id: request.id, outcome: read_outcome(json) }) }
+        let .Some((json, _)) = output else { continue }
+        let outcome = read_outcome(json)
+        let clean = outcome is .Checked { unplaced: 0, found } && found.len() == 0
+        report(.CheckDone { id: request.id, outcome: move outcome })
+        if !clean || lint.len() == 0 { continue }
+        let linted = try {
+            run_command(lint, request.root) { requests.is_closed() || requests.len() > 0 }?
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        // Hints that can't be read or found are none.
+        let .Some((raw, _)) = linted else { continue }
+        if (try read_hints(raw)) is .Ok(hints) { report(.Linted { id: request.id, hints: hints.clone() }) }
     }
 }
 

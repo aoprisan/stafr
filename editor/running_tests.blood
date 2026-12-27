@@ -1,0 +1,159 @@
+/// Running the program, and the pane with what it writes.
+namespace editor
+
+const F7: str = "\u{1b}[18~"
+
+/// A package open in a terminal of its size, with a program that has run and written `text`.
+fn ran(text: str) -> Rig needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["/w", "/w/app"] { std.sys.Fs.create_dir(folder)? }
+    put("/w/workspace.blood", "")?
+    put("/w/app/package.blood", "")?
+    put("/w/app/a.blood", numbered_lines(30))?
+    put("/w/app/b.blood", "ș\nț\n")?
+    let r = open_rig("/w/app/a.blood")?
+    r.term = tui.TestApp.new<Msg>(90, 24)
+    r.send(F7)
+    let id = r.app.output.last
+    let _ = r.app.on_message(.Wrote { id, text: text.clone() })
+    r.draw()
+    r
+}
+
+fn seen(r: Rig, text: str) -> bool {
+    for row in 0..24 { if std.text.contains(r.term.row(row), text) { return true } }
+    false
+}
+
+fn numbered_lines(count: u64) -> str {
+    let out = ""
+    for i in 1..count + 1 { out.push("rând $i\n") }
+    out
+}
+
+test "F7 runs the package of the file, and what it writes shows below" {
+    provide { std.sys.MemFs } {
+        let r = ran("ășț 🛒\nal doilea")?
+        assert r.app.run_order == .Some(RunOrder { id: 1, root: "/w/app" })
+        assert seen(r, "app: Running") && seen(r, "ășț 🛒") && seen(r, "al doilea") && seen(r, "rând 1")
+        let _ = r.app.on_message(.Wrote { id: 1, text: " rând\n" })
+        let _ = r.app.on_message(.RunDone { id: 1, state: "Ended with 3" })
+        r.draw()
+        assert seen(r, "al doilea rând") && seen(r, "app: Ended with 3")
+        // Nothing of an older program counts.
+        r.send(F7)
+        let _ = r.app.on_message(.Wrote { id: 1, text: "vechi" })
+        r.send("\u{1b}[18;2~")
+        assert !seen(r, "vechi") && seen(r, "app: Stopped") && r.app.run_order is .Some(RunOrder { root: "", .. })
+        r.send("x")
+        r.send(F7)
+        assert seen(r, "Unsaved changes are not in what runs")
+        let alone = open_rig("/w/../n.blood")?
+        alone.send(F7)
+        assert shows(alone, "No Blood package here") && alone.app.run_order is .None
+    }
+}
+
+test "Alt-J goes to the output, where Enter follows a place, and a click does too" {
+    provide { std.sys.MemFs } {
+        let r = ran("unu\n  --> b.blood:2:1\ndoi\nassert failed at app/a.blood:7:3\n")?
+        r.send("\u{1b}j")
+        assert r.app.reads_output()
+        // Typing doesn't change the text.
+        r.send("q")
+        r.send("\r")
+        assert r.app.editor.text().starts_with("rând 1") && r.app.file.path == "/w/app/a.blood" && r.app.editor.position() == (7, 3) && !r.app.reads_output()
+        r.send("\u{1b}j")
+        r.send("\u{1b}[A")
+        r.send("\r")
+        assert seen(r, "No place in this line") && r.app.reads_output()
+        r.send("\u{1b}[A")
+        r.send("\r")
+        assert r.app.file.path == "/w/app/b.blood" && r.app.editor.position() == (2, 1)
+        r.send("\u{1b}j")
+        r.send(ESC)
+        assert !r.app.reads_output() && r.app.output.shown
+        r.send("\u{1b}j")
+        r.send("\u{1b}j")
+        assert !r.app.output.shown && !seen(r, "app: Running")
+        // A click on a line with a place, and on the sign that closes the pane.
+        r.send("\u{1b}j")
+        let top = r.app.output.top
+        let head = 23 - r.app.output.page - 1
+        r.send("\u{1b}[<0;20;${head + 3}M\u{1b}[<0;20;${head + 3}m")
+        assert top == 0 && r.app.editor.position() == (2, 1) && !r.app.reads_output()
+        // Dragging the first row up makes it higher.
+        let before = r.app.output.page
+        r.send("\u{1b}[<0;20;${head + 1}M\u{1b}[<32;20;${head - 1}M\u{1b}[<0;20;${head - 1}m")
+        assert r.app.output.page == before + 2
+        r.send("\u{1b}[<0;89;${head - 1}M")
+        assert !r.app.output.shown
+    }
+}
+
+test "the output follows its end until another line is chosen" {
+    provide { std.sys.MemFs } {
+        let r = ran(numbered_lines(50))?
+        assert r.app.output.top + r.app.output.page == 50
+        r.send("\u{1b}j")
+        r.send("\u{1b}[H")
+        assert r.app.output.top == 0
+        let _ = r.app.on_message(.Wrote { id: 1, text: "51\n" })
+        r.draw()
+        assert r.app.output.top == 0
+        r.send("\u{1b}[F")
+        let _ = r.app.on_message(.Wrote { id: 1, text: "52\n" })
+        r.draw()
+        assert r.app.output.top + r.app.output.page == 52
+    }
+}
+
+test "lines come without signs for the terminal, joined over messages and not too many" {
+    let o = Output {}
+    for part in ["\u{1b}[31mroș", "u\u{1b}[0m\r\nba", "ră 10%\rbară 20%", "\r\na\tb\u{1b}]0;titlu\u{7}c\n", "\n", "x"] { o.add(part) }
+    assert o.lines == ["roșu", "bară 20%", "a    bc", "", "x"].to_vec()
+    o.add(std.text.repeat("ț", 3000))
+    assert o.lines[4].len() <= MOST_LINE
+    o.add("\n${std.text.repeat("r\n", 6000)}")
+    assert o.lines.len() == MOST_LINES && o.cut
+}
+
+test "finds the place that a line names" {
+    for (line, path, number, column) in [
+        ("  --> main.blood:13:9", "main.blood", 13u64, 9u64),
+        ("assert failed in x (a/ș b.blood:3)", "b.blood", 3, 1),
+        ("at \"/x/ț.blood:4:5\": .blood:", "/x/ț.blood", 4, 5),
+    ] {
+        assert place_named(line) == .Some(Place { path: path.clone(), line: number, column })
+    }
+    for line in ["", "a.blood", "a.blood:", "a.blood:x", "a.blood:0"] { assert place_named(line) is .None }
+    assert whole_until([0x61u8, 0xC8]) == 1 && whole_until([0xC8u8, 0x99]) == 2 && whole_until([0xF0u8, 0x9F, 0x9B]) == 0 && whole_until([]) == 0
+}
+
+test "runs a command, passes on both streams in order, and stops it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let orders = std.sync.Channel.unbounded<RunOrder>()
+        let got = std.sync.Channel.unbounded<Msg>()
+        let (text, states) = scope {
+            let one = fork { serve_runs(orders, ["sh", "-c", "echo unu; echo \"doi 🛒\" >&2; echo trei; [ \"$$PWD\" = / ] && exit 3; sleep 60"]) { move msg => let _ = got.send(move msg) } }
+            let _ = orders.send(RunOrder { id: 1, root: "/usr" })
+            let text = ""
+            let states: Vec<(u64, str)> = []
+            while states.len() == 0 {
+                match got.recv_timeout(20_000_000_000) {
+                    .Ok(.Wrote { id, text: more }) => {
+                        text.push(more)
+                        if id == 1 && text.ends_with("trei\n") { text = ""; let _ = orders.send(RunOrder { id: 2, root: "/" }) }
+                    },
+                    .Ok(.RunDone { id, state }) => states.push((id, state.clone())),
+                    _ => states.push((0, "nothing came")),
+                }
+            }
+            std.sync.Channel.close(orders)
+            std.tasks.Task.join_ok(move one)
+            (text, states)
+        }
+        let _ = std.sync.Channel.into_vec(move orders)
+        let _ = std.sync.Channel.into_vec(move got)
+        assert text == "unu\ndoi 🛒\ntrei\n" && states == [(2u64, "Ended with 3")].to_vec()
+    }
+}

@@ -1,0 +1,63 @@
+/// What the linter finds, next to the compiler's errors.
+namespace editor
+
+const FOUND: str = r#"{"count":2,"findings":[{"rule":"redundant_self_copy","severity":"warning","span":{"file":"a.blood","line":2,"col":1},"message":"redundant copy","suggestion":"remove it"},{"rule":"unused_needs","severity":"advice","message":"never used","suggestion":null},{"rule":"unused_local","severity":"warning","span":{"file":"b.blood","line":4,"col":5},"message":"never read"}]}"#
+
+fn hints_of(line: u64) -> Hints { Hints { found: [("a.blood", stafr.Problem { line, column: 1, message: "copie", hint: true })] } }
+
+test "reads what the linter says" {
+    let hints = read_hints(FOUND)?
+    assert hints.unplaced == 1 && hints.found.len() == 2
+    assert hints.found[0] == ("a.blood", stafr.Problem { line: 2, column: 1, message: "redundant copy (redundant_self_copy). To fix: remove it", hint: true })
+    assert hints.found[1].1.message == "never read (unused_local)"
+    for bad in ["", "{}", "blood trap"] { assert (try read_hints(bad)) is .Err(_) }
+}
+
+test "hints show after a check without errors, and stay until the next ones" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("ș\nț\n")?
+        r.term = tui.TestApp.new<Msg>(90, 24)
+        let id = r.app.last_check
+        r.finish(id, .Checked { found: [], unplaced: 0 })
+        assert r.app.check_state == "No errors"
+        let _ = r.app.on_message(.Linted { id, hints: hints_of(2) })
+        r.draw()
+        assert r.app.check_state == "No errors, 1 hint"
+        r.send("\u{1b}n")
+        assert r.app.editor.position().0 == 2 && seen(r, "copie")
+        r.send("\u{1b}e")
+        assert seen(r, "a.blood:2:1  hint: copie")
+        r.send(ESC)
+        // The next check changes nothing by itself, unless there are errors.
+        r.send("x\u{13}")
+        r.finish(id + 1, .Checked { found: [], unplaced: 0 })
+        assert r.app.editor.problem_count() == 1
+        let _ = r.app.on_message(.Linted { id, hints: Hints {} })
+        assert r.app.editor.problem_count() == 1
+        r.send("y\u{13}")
+        r.finish(id + 2, found(1, 1, "rău"))
+        assert r.app.editor.problems().len() == 1 && !r.app.editor.is_hint_here() && r.app.check_state == "1 error"
+    }
+}
+
+test "Alt-I has the file fixed, and undo takes that back" {
+    provide { std.sys.MemFs } {
+        let r = open_checked("ș\nț\n")?
+        let id = r.app.last_check
+        r.finish(id, .Checked { found: [], unplaced: 0 })
+        r.send("\u{1b}i")
+        assert shows(r, "The linter found nothing")
+        let _ = r.app.on_message(.Linted { id, hints: hints_of(2) })
+        let _ = r.app.request.take()
+        r.send("\u{1b}i")
+        assert r.app.request == .Some(Request { id, root: "/w", path: "a.blood", fixes: true })
+        put("/w/a.blood", "ș\n")?
+        let _ = r.app.on_message(.FixDone { good: true })
+        r.draw()
+        assert r.app.editor.text() == "ș\n" && !r.app.modified() && shows(r, "Fixed. Ctrl-Z undoes it")
+        r.send("\u{1a}")
+        assert r.app.editor.text() == "ș\nț\n" && r.app.modified()
+        r.send("\u{1b}i")
+        assert shows(r, "Save first")
+    }
+}

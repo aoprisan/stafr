@@ -30,10 +30,18 @@ pub struct Compared {
     pub path: str
     pub text: str
     pub lines: Vec<stafr.ChangedLine>
+    pub hunks: Vec<Hunk>
     /// Full paths of the changed files, if they were read again. One that ends in `/` is a folder with
     /// new files only.
     pub files: Option<Vec<(str, FileChange)>>
 }
+
+/// Lines that differ together: bytes `start..end` of the text, which begin in `line`, were `old`.
+@derive(std.Eq, std.Show)
+pub struct Hunk { pub line: u64, pub start: u64, pub end: u64, pub old: str }
+
+/// The hunks of the file in use, and the revision of the text that they are about.
+pub struct Hunks { priv path: str = "", priv rev: u64 = 0, priv list: Vec<Hunk> = [] }
 
 /// What is known from the last time.
 priv struct Known { root: str, reread: u64, path: str, base: Option<str> }
@@ -58,8 +66,12 @@ pub fn serve_compares(asks: std.sync.Channel<Compare>, report: |move Msg| -> ())
             known = .Some(Known { root, reread: ask.reread, path: ask.path.clone(), base })
         }
         let lines: Vec<stafr.ChangedLine> = []
-        if known is .Some(k) && k.base is .Some(base) && base.len() <= MOST_COMPARED && ask.text.len() <= MOST_COMPARED { lines = changed_lines(base, ask.text) }
-        report(.Compared(Compared { path: ask.path.clone(), text: ask.text.clone(), lines: move lines, files: move files }))
+        let hunks: Vec<Hunk> = []
+        if known is .Some(k) && k.base is .Some(base) && base.len() <= MOST_COMPARED && ask.text.len() <= MOST_COMPARED {
+            hunks = changed_hunks(base, ask.text)
+            lines = signs_of(hunks, ask.text)
+        }
+        report(.Compared(Compared { path: ask.path.clone(), text: ask.text.clone(), lines: move lines, hunks: move hunks, files: move files }))
     }
 }
 
@@ -95,19 +107,41 @@ priv fn read_status(output: str, root: str) -> Vec<(str, FileChange)> {
     out
 }
 
-/// The lines of `new` that differ from `old`.
-priv fn changed_lines(old: str, new: str) -> Vec<stafr.ChangedLine> {
-    let out: Vec<stafr.ChangedLine> = []
+/// Where each line of `text` starts, and its end.
+priv fn line_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..text.len() { if text.byte(i) == '\n' && i + 1 < text.len() { out.push(i + 1) } }
+    out.push(text.len())
+    out
+}
+
+priv fn start_of(starts: Vec<u64>, row: u64) -> u64 { starts[std.num.min<u64>(row, starts.len() - 1)] }
+
+/// What of `new` differs from `old`, by lines.
+priv fn changed_hunks(old: str, new: str) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    let (before, after) = (line_starts(old), line_starts(new))
     let edits = diff.diff_lines(old, new)
     let i = 0u64
     while i < edits.len() {
         if edits[i].op is .Equal { i += 1; continue }
-        let from = edits[i].b_start
+        let (gone, from) = (edits[i].a_start, edits[i].b_start)
         let removed = 0u64
         let added = 0u64
         while i < edits.len() && !(edits[i].op is .Equal) { removed += edits[i].a_len; added += edits[i].b_len; i += 1 }
-        for row in from..from + added { out.push(stafr.ChangedLine { line: row + 1, change: if removed == 0 { .Added } else { .Changed } }) }
-        if added == 0 { out.push(if from == 0 { stafr.ChangedLine { line: 1, change: .DeletedAbove } } else { stafr.ChangedLine { line: from, change: .DeletedBelow } }) }
+        out.push(Hunk { line: from + 1, start: start_of(after, from), end: start_of(after, from + added), old: old[start_of(before, gone)..start_of(before, gone + removed)].clone() })
+    }
+    out
+}
+
+/// The signs for `hunks` in `text`.
+priv fn signs_of(hunks: Vec<Hunk>, text: str) -> Vec<stafr.ChangedLine> {
+    let out: Vec<stafr.ChangedLine> = []
+    for h in hunks {
+        let part: view str = text[h.start..h.end]
+        let count = std.text.count(part, "\n") + (if part.len() > 0 && !part.ends_with("\n") { 1 } else { 0 })
+        for row in 0..count { out.push(stafr.ChangedLine { line: h.line + row, change: if h.old == "" { .Added } else { .Changed } }) }
+        if count == 0 { out.push(if h.line == 1 { stafr.ChangedLine { line: 1, change: .DeletedAbove } } else { stafr.ChangedLine { line: h.line - 1, change: .DeletedBelow } }) }
     }
     out
 }
@@ -134,7 +168,77 @@ priv fn on_compared(mut a: App, move c: Compared) {
         }
     }
     swap_in(mut a)
+    if c.path != "" && a.file.path == c.path && a.editor.text() == c.text { a.hunks = Hunks { path: c.path.clone(), rev: a.editor.revision(), list: c.hunks.clone() } }
     if c.files is .Some(files) { a.tree.set_changed(files) }
+}
+
+/// Handles the keys for what changed since the last commit. Returns false for any other.
+priv fn on_change_key(mut a: App, key: tui.KeyEvent) -> bool {
+    let shift = (key.mods & terminal.MOD_SHIFT) != 0 || key.code == 'G'
+    let alt = (key.mods & ~terminal.MOD_SHIFT) == terminal.MOD_ALT
+    if alt && (key.code == 'g' || key.code == 'G' || key.code == terminal.KEY_F1 + 4) { go_to_change(mut a, shift); return true }
+    if key.mods == terminal.MOD_ALT && key.code == 'o' { show_old(mut a); return true }
+    if key.mods == terminal.MOD_ALT && key.code == 'u' { put_back(mut a); return true }
+    false
+}
+
+/// Whether the hunks are about the text as it is. Notes why if not.
+priv fn knows_changes(mut a: App) -> bool {
+    if a.file.is_none() { return false }
+    if a.hunks.path != a.file.path || a.hunks.rev != a.editor.revision() { a.note = "Still comparing with the last commit"; return false }
+    if a.hunks.list.len() == 0 { a.note = "Nothing here differs from the last commit"; return false }
+    true
+}
+
+/// Goes to the next place that differs from the last commit, or the one before, and round at the end.
+priv fn go_to_change(mut a: App, back: bool) {
+    if !knows_changes(mut a) { return }
+    let list: view Vec<Hunk> = a.hunks.list
+    let line = a.editor.position().0
+    let count = list.len()
+    let to = if back { count - 1 } else { 0 }
+    for i in 0..count {
+        let k = if back { i } else { count - 1 - i }
+        if if back { line_of(a, list[k]) < line } else { line_of(a, list[k]) > line } { to = k }
+    }
+    let (row, number) = (line_of(a, list[to]), to + 1)
+    a.editor.goto_line(row)
+    a.note = "Change $number of $count. Alt-O: what it was, Alt-U: put it back"
+}
+
+/// The line that stands for a hunk. Where lines are gone at the end, that is the last one.
+priv fn line_of(a: App, h: Hunk) -> u64 { std.num.min<u64>(h.line, a.editor.line_count()) }
+
+/// The hunk that the caret's line is in, or that has lines gone next to it.
+priv fn hunk_here(a: App) -> Option<Hunk> {
+    let line = a.editor.position().0
+    let near: Option<Hunk> = .None
+    for h in a.hunks.list {
+        let lines = std.text.count(a.editor.text()[h.start..h.end], "\n")
+        let open = h.end > h.start && !a.editor.text()[h.start..h.end].ends_with("\n")
+        if line >= h.line && line < h.line + lines + (if open { 1 } else { 0 }) { return .Some(h.clone()) }
+        if h.start == h.end && (line == line_of(a, h) || line + 1 == h.line) && near is .None { near = .Some(h.clone()) }
+    }
+    near
+}
+
+/// Shows what the lines at the caret were in the last commit.
+priv fn show_old(mut a: App) {
+    if !knows_changes(mut a) { return }
+    let .Some(h) = hunk_here(a) else { a.note = "Nothing at the caret differs. Alt-G goes to the next change"; return }
+    forget_aid(mut a)
+    a.aid.info = ["In the last commit, Alt-U puts it back:"]
+    if h.old == "" { a.aid.info = ["Not in the last commit. Alt-U removes it"]; return }
+    for line in h.old.lines() { a.aid.info.push(if line == "" { " " } else { std.text.replace(line, "\t", "    ") }) }
+}
+
+/// Puts the lines at the caret back as they were in the last commit, as one undo step.
+priv fn put_back(mut a: App) {
+    if !knows_changes(mut a) { return }
+    let .Some(h) = hunk_here(a) else { a.note = "Nothing at the caret differs. Alt-G goes to the next change"; return }
+    a.aid.info = []
+    let _ = a.editor.replace_ranges([stafr.Replacement { range: stafr.Range { start: h.start, end: h.end }, text: h.old.clone() }])
+    a.note = "Put back. Ctrl-Z undoes it"
 }
 
 /// Remembers which files changed, and the folders they are in.

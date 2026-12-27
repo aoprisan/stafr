@@ -13,6 +13,10 @@ pub enum Target {
     Edge { pane: u64, upper: bool }
     Tree
     TreeEdge
+    /// What the program wrote, the row over it, and the sign that closes it.
+    Output
+    OutputEdge
+    OutputClose
     /// The list above the prompt.
     List
 }
@@ -79,8 +83,10 @@ priv fn on_mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64, mods: u8) -> 
             show_tab(mut a, pane, at)
             if a.panes[pane].below { a.mouse.held = .Some(.Edge { pane, upper: true }) }
         },
-        .Edge { .. } | .TreeEdge => { a.mouse.held = .Some(spot.what) },
+        .Edge { .. } | .TreeEdge | .OutputEdge => { a.mouse.held = .Some(spot.what) },
         .Tree => press_tree(mut a, y - spot.area.y),
+        .Output => press_output(mut a, y - spot.area.y - 1),
+        .OutputClose => { a.output.shown = false; a.output.focused = false },
         .List => {},
     }
     .Redraw
@@ -96,6 +102,7 @@ priv fn press_text(mut a: App, pane: u64, area: Area, x: u64, y: u64, mods: u8) 
     let at = a.panes[pane].at
     show_tab(mut a, pane, at)
     forget_aid(mut a)
+    a.output.focused = false
     a.text_area = area
     a.editor.press_at(x - area.x, y - area.y, a.mouse.clicks, (mods & terminal.MOD_SHIFT) != 0)
     // Some terminals keep one of these for themselves.
@@ -107,6 +114,7 @@ priv fn press_text(mut a: App, pane: u64, area: Area, x: u64, y: u64, mods: u8) 
 priv fn press_tree(mut a: App, row: u64) needs { std.sys.Fs } {
     forget_aid(mut a)
     a.tree.focused = true
+    a.output.focused = false
     // The name of the project is in the first row.
     if row == 0 || a.tree.top + row - 1 >= a.tree.rows.len() { return }
     a.tree.chosen = a.tree.top + row - 1
@@ -129,6 +137,10 @@ priv fn on_drag(mut a: App, x: u64, y: u64) -> tui.Action {
         },
         .Edge { pane, upper } => move_edge(mut a, pane, if upper { y } else { x }, upper),
         .TreeEdge => { a.tree.wide = .Some(x + 1) },
+        .OutputEdge => {
+            let below = a.room.y + a.room.high + a.output_rows(a.room.high + a.output.page + 1)
+            a.output.tall = .Some(std.num.max<u64>(below.saturating_sub(y), 2))
+        },
         _ => return .None,
     }
     .Redraw
@@ -155,6 +167,7 @@ priv fn on_wheel(mut a: App, kind: u8, x: u64, y: u64, mods: u8) -> tui.Action {
             }
         },
         .Tree | .TreeEdge => { if !sideways { turn_tree(mut a.tree, WHEEL_ROWS.to_u64(), !back) } },
+        .Output | .OutputEdge | .OutputClose => { if !sideways { turn_output(mut a.output, WHEEL_ROWS.to_u64(), !back) } },
         .List => { if !sideways { step_list(mut a.picker, WHEEL_ROWS.to_u64(), !back) } },
         _ => return .None,
     }

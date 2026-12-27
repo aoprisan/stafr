@@ -279,3 +279,59 @@ test "a box joins the lines of a paragraph, but not those of a list or code" {
     assert info_lines("fn f()", doc) == ["fn f()", "Una șir.", "", "- a", "- b", "```blood", "let a = 1", "let b = 2", "```", "Gata acum"]
     assert info_lines("a: u64", "") == ["a: u64"]
 }
+
+test "renames a method in every file, after a yes" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        r.term = tui.TestApp.new<Msg>(100, 12)
+        put("/shop/crlf.blood", "namespace shop\r\n// ț 🛒\r\nfn a(line: Line) -> u64 {\r\n    line.qty + line.qty\r\n}\r\n")?
+        let known = Knowledge.new()
+        // One file is closed, one is open with unsaved changes, and one is in use.
+        r.send("$CTRL_O/shop/line.blood\r")
+        r.app.editor.goto_line(6, 1)
+        r.send("// ")
+        r.send("$CTRL_O/shop/use.blood\r")
+        r.app.editor.goto_line(4, 21)
+        r.send(F2)
+        r.think(mut known)
+        assert r.app.prompt is .Rename && r.app.entry.text() == "qty"
+        r.send("\u{8}\u{8}\u{8}count")
+        r.send("\r")
+        r.think(mut known)
+        assert r.app.question is .RenameAll && seen(r, "Rename 5 places in 3 files? Undo only works in open files. y: rename, n: cancel")
+        r.send("n")
+        assert r.app.question is .None && r.app.editor.text() == USE && disk("/shop/use.blood")? == USE
+        r.send(F2)
+        r.think(mut known)
+        r.send("\u{8}\u{8}\u{8}count")
+        r.send("\r")
+        r.think(mut known)
+        r.send("y")
+        assert seen(r, "Renamed 5 places in 3 files") && panes_ok(r.app)
+        assert r.app.editor.text().contains("line.count") && disk("/shop/use.blood")?.contains("line.count") && !r.app.modified()
+        assert disk("/shop/crlf.blood")?.contains("🛒\r\nfn a(line: Line) -> u64 {\r\n    line.count + line.count\r\n}")
+        // What wasn't saved still isn't.
+        assert disk("/shop/line.blood")? == SHOP
+        r.send("$CTRL_O/shop/line.blood\r")
+        assert r.app.modified() && r.app.editor.text().contains("pub count: u64") && r.app.editor.text().contains("l.count * tax") && r.app.editor.text().contains("// /// Totals")
+        r.send(CTRL_Z)
+        assert r.app.editor.text().contains("pub qty: u64")
+    }
+}
+
+test "a rename stops when a file changed since" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        let r = open_shop()?
+        r.term = tui.TestApp.new<Msg>(100, 12)
+        let known = Knowledge.new()
+        r.app.editor.goto_line(4, 21)
+        r.send(F2)
+        r.think(mut known)
+        r.send("s\r")
+        r.think(mut known)
+        assert r.app.question is .RenameAll
+        put("/shop/line.blood", "namespace shop\n")?
+        r.send("y")
+        assert seen(r, "line.blood changed just now. Nothing was renamed") && r.app.editor.text() == USE
+    }
+}

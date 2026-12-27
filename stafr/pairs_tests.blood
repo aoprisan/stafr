@@ -1,0 +1,104 @@
+/// Typing brackets and quotes in pairs.
+namespace stafr
+
+fn pair_rig(text: str) -> Rig {
+    let r = rig(text)
+    r.e.set_pairs(true)
+    r
+}
+
+test "an opening bracket brings its partner, and typing that goes past it" {
+    let r = pair_rig("")
+    r.keys("f(a[\"ș 🛒\"], b)")
+    assert marked(r.e) == "f(a[\"ș 🛒\"], b)|"
+    r.keys(" {")
+    assert marked(r.e) == "f(a[\"ș 🛒\"], b) {|}"
+    r.key(terminal.KEY_BACKSPACE)
+    assert marked(r.e) == "f(a[\"ș 🛒\"], b) |"
+    // A pair with something in it only loses that.
+    r.keys("(x")
+    r.key(terminal.KEY_BACKSPACE)
+    assert marked(r.e) == "f(a[\"ș 🛒\"], b) (|)"
+}
+
+test "no partner before a word, for an apostrophe or after a sign that ends something" {
+    let r = pair_rig("ț")
+    r.keys("(")
+    assert marked(r.e) == "(|ț"
+    let r = pair_rig("")
+    r.keys("don't \\\" a\" \\(")
+    assert r.e.text() == "don't \\\" a\" \\("
+    let r = pair_rig("")
+    r.keys("\"\"\"a")
+    assert marked(r.e) == "\"\"\"a|"
+    // Off unless asked for.
+    let r = rig("")
+    r.keys("({[\"")
+    assert r.e.text() == "({[\""
+}
+
+test "a bracket or quote goes around what is selected" {
+    let r = pair_rig("ăț 🛒 x")
+    r.e.select(0, 4)
+    r.keys("(")
+    assert marked(r.e) == "(<ăț>) 🛒 x"
+    r.keys("'")
+    assert marked(r.e) == "('<ăț>') 🛒 x"
+    r.key('z', CTRL)
+    r.key('z', CTRL)
+    assert r.e.text() == "ăț 🛒 x"
+    let r = pair_rig("ț a ț")
+    let _ = r.e.add_all()
+    r.keys("[")
+    assert marked(r.e) == "[<ț>] a [<ț>]"
+    r.key(terminal.KEY_RIGHT)
+    r.keys("](")
+    assert marked(r.e) == "[ț](|) a [ț](|)"
+    r.key(terminal.KEY_BACKSPACE)
+    assert marked(r.e) == "[ț]| a [ț]|"
+}
+
+test "Enter between brackets puts the closing one on its own line, and typing it goes there" {
+    let r = pair_rig("")
+    r.keys("a {\nb(\n")
+    assert marked(r.e) == "a {\n    b(\n        |\n    )\n}"
+    let r = pair_rig("")
+    r.keys("a {\nb\n}")
+    assert marked(r.e) == "a {\n    b\n}|"
+    r.keys("\nc")
+    assert r.e.text() == "a {\n    b\n}\nc"
+    // Here the bracket below closes another block.
+    let r = pair_rig("a {\n    if x {\n        ș\n        \n}")
+    r.e.goto_line(4, 9)
+    r.keys("}")
+    assert marked(r.e) == "a {\n    if x {\n        ș\n    }|\n}"
+}
+
+test "undo takes a pair back whole" {
+    let r = pair_rig("ș")
+    r.key(terminal.KEY_END)
+    r.keys("(ab")
+    r.key('z', CTRL)
+    assert r.e.text() == "ș" || r.e.text() == "ș()"
+    while r.e.text() != "ș" { r.key('z', CTRL) }
+    r.key('y', CTRL)
+    r.key('y', CTRL)
+    assert r.e.text() == "ș(ab)"
+}
+
+test "typing in pairs keeps the carets apart, and undo gets everything back" {
+    verify.property(name: "pairs", seed: 5, trials: 300) { mut t =>
+        let start = "ț(a) \"🛒\"\n{ }\n[x]"
+        let e = Editor.new(start.clone(), Sample {})
+        e.set_pairs(true)
+        for _i in 0..t.uint_span(1, 30) {
+            let keys: Vec<u32> = ['(', ')', '[', ']', '{', '}', '"', '\'', 'a', ' ', terminal.KEY_ENTER, terminal.KEY_BACKSPACE, terminal.KEY_LEFT, terminal.KEY_DOWN]
+            let mods = if t.pick(8) == 0 { terminal.MOD_SHIFT } else { 0 }
+            if t.pick(10) == 0 { let _ = e.add_row(true) }
+            let _ = e.handle_key(tui.KeyEvent { code: keys[t.pick(keys.len())], mods })
+            assert carets_ok(e)
+        }
+        for _i in 0..60 { let _ = e.handle_key(tui.KeyEvent { code: 'z', mods: CTRL }) }
+        e.text() == start
+    }
+}

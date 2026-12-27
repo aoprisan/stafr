@@ -424,13 +424,13 @@ test "the cursor is always on screen, on the caret's row" {
             random_step(mut e, mut t)
             let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, COLS.to_u64(), ROWS.to_u64()) }
             let row = caret_row(e)
-            let col = cells_between(e.text, e.starts[row], e.caret(), e.method)
+            let col = cells_between(e.text, e.starts[row], e.caret(), e.cells)
             // Scrolled away with the mouse, it is only drawn where it really is.
             if e.away {
                 good = good && (!app.rt.grid.cursor_visible || e.caret_cell() == (app.rt.grid.cursor_col, app.rt.grid.cursor_row))
                 continue
             }
-            good = good && e.rows.contains(row)
+            good = good && [s.row for s in e.rows].contains(row)
                 && col >= e.left && col - e.left < COLS.to_u64() - gutter_width(e.starts.len())
         }
         good

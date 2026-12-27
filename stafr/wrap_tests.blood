@@ -1,0 +1,125 @@
+/// Long lines in several rows, and the width of tabs.
+namespace stafr
+
+fn wrap_rig(text: str) -> Rig {
+    let r = rig(text)
+    r.e.set_wrap(true)
+    r.draw()
+    r
+}
+
+const LONG: str = "    unu doi trei patru cinci șase șapte\nx"
+
+test "a long line goes on in the next row, between words and under its indent" {
+    let r = wrap_rig(LONG)
+    // The gutter takes 3 of the 30 cells, and the last one is for the caret.
+    assert r.app.row(0) == " 1     unu doi trei patru"
+    assert r.app.row(1) == "       cinci șase șapte"
+    assert r.app.row(2) == " 2 x"
+    r.e.set_wrap(false)
+    r.draw()
+    assert r.app.row(1) == " 2 x"
+}
+
+test "a word that is too long for a row is cut" {
+    let r = wrap_rig("${std.text.repeat("ă", 30)}${std.text.repeat("🛒", 14)}")
+    assert r.app.row(0) == " 1 ${std.text.repeat("ă", 26)}"
+    assert r.app.row(1) == "   ăăăă${std.text.repeat("🛒", 11)}"
+    assert r.app.row(2) == "   🛒🛒🛒"
+}
+
+test "Up, Down, clicks and the caret's cell follow the rows" {
+    let r = wrap_rig(LONG)
+    r.e.goto(8)
+    r.key(terminal.KEY_DOWN)
+    assert r.e.position() == (1, 28) && r.e.caret_cell() == (3 + 8, 1)
+    r.key(terminal.KEY_DOWN)
+    assert r.e.position() == (2, 2)
+    // Back to the cell where it was.
+    r.key(terminal.KEY_UP)
+    assert r.e.position() == (1, 28)
+    r.key(terminal.KEY_UP, SHIFT)
+    assert r.e.position() == (1, 9) && r.e.selected_text() == "doi trei patru cinc"[0..19].clone()
+    r.key(terminal.KEY_UP)
+    r.draw()
+    r.e.press_at(3 + 4, 1)
+    assert r.e.position() == (1, 24)
+    r.e.press_at(3, 1)
+    assert r.e.position() == (1, 24)
+    r.e.press_at(29, 0)
+    // The end of a row is the start of the next one, so this stops before it.
+    assert r.e.position() == (1, 23) && r.e.caret_cell().1 == 0
+    r.e.press_at(29, 1)
+    assert r.e.position() == (1, 40)
+}
+
+test "problems, matches and the selection show in every part" {
+    let r = wrap_rig(LONG)
+    r.e.set_problems(LONG, [Problem { line: 1, column: 24, message: "ș" }])
+    r.e.select(8, 33)
+    r.draw()
+    assert r.app.row(0) == "!1     unu doi trei patru" && r.app.row(1) == "       cinci șase șapte"
+    assert r.underlined(7, 1) && !r.underlined(8, 0)
+    let picked = stafr.DARK.selection.to_term()
+    assert r.background(3 + 8, 0) == picked && r.background(3 + 4, 1) == picked && r.background(3 + 6, 0) != picked
+}
+
+test "with wrapping too, the caret shows and the rows are right" {
+    verify.property(name: "wrap", seed: 7, trials: 200) { mut t =>
+        let e = Editor.new("$CODE\n${std.text.repeat("ță 🛒\tcuvânt ", 12)}\n${std.text.repeat("lung", 40)}\n${std.text.repeat(" ", 70)}x", Sample {})
+        let app = tui.TestApp.new<Msg>(COLS, ROWS)
+        e.set_wrap(true)
+        e.set_tab_width(t.uint_span(1, 9))
+        for _i in 0..t.uint_span(1, 40) {
+            random_step(mut e, mut t)
+            let codes = [terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_END]
+            let _ = e.handle_key(tui.KeyEvent { code: codes[t.pick(codes.len())] })
+            if t.pick(8) == 0 { let first = t.uint_span(1, e.starts.len()); let _ = e.hide_lines(first, first + t.uint_span(0, 5)) }
+            let wide = if t.pick(8) == 0 { t.uint_span(5, COLS.to_u64()) } else { COLS.to_u64() }
+            let _ = app.draw { mut v => editor<Msg, Sample>(mut v, "code", mut e, wide, ROWS.to_u64()) }
+            // The parts of a line are all of it, and each fits.
+            for row in 0..e.starts.len() {
+                let cuts = cuts_of(e, row)
+                assert cuts[0] == (Cut { at: e.starts[row], cell: 0 })
+                for i in 1..cuts.len() { assert cuts[i].at > cuts[i - 1].at && e.text.is_char_boundary(cuts[i].at) }
+            }
+            let here = strip_with(mut e, e.caret())
+            if !e.away {
+                assert e.rows.contains(here)
+                assert e.caret_cell().1 == app.rt.grid.cursor_row && e.caret_cell().0 == app.rt.grid.cursor_col
+            }
+            // Every row that shows, in order, and as many as fit.
+            for i in 1..e.rows.len() { assert strip_below(mut e, e.rows[i - 1]) == .Some(e.rows[i]) }
+            if e.rows.len() < ROWS.to_u64() { assert strip_above(mut e, e.rows[0]) is .None && strip_below(mut e, e.rows[e.rows.len() - 1]) is .None }
+            // Each cell of a row leads to a byte of that row, and back.
+            for i in 0..e.rows.len() {
+                let at = e.byte_at(t.uint_span(0, wide), i)
+                assert strip_with(mut e, at) == e.rows[i]
+            }
+        }
+        true
+    }
+}
+
+test "the width of a tab counts for the Tab key, for indenting and for tabs in the text" {
+    let r = rig("\tx\ny")
+    r.e.set_tab_width(2)
+    r.draw()
+    assert r.app.row(0) == " 1   x"
+    r.e.goto_line(2)
+    r.key(terminal.KEY_TAB)
+    assert r.e.text() == "\tx\n  y"
+    r.keys("{\n")
+    assert r.e.text().starts_with("\tx\n  {\n    y")
+    r.e.unindent()
+    assert r.e.text().starts_with("\tx\n  {\n  y")
+}
+
+test "a hint has its own colour, and an error in the same line goes first" {
+    let r = rig("unu\ndoi trei")
+    r.e.set_problems("unu\ndoi trei", [Problem { line: 1, column: 1, message: "ș", hint: true }, Problem { line: 2, column: 1, message: "h", hint: true }, Problem { line: 2, column: 5, message: "e" }])
+    r.draw()
+    assert terminal.cell_style(r.app.rt.grid, 0, 0).fg == DARK.hint.to_term() && terminal.cell_style(r.app.rt.grid, 0, 1).fg == DARK.problem.to_term()
+    assert terminal.cell_style(r.app.rt.grid, 3, 1).fg == DARK.hint.to_term() && terminal.cell_style(r.app.rt.grid, 7, 1).fg == DARK.problem.to_term()
+    assert r.e.is_hint_here()
+}

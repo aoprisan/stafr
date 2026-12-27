@@ -39,6 +39,18 @@ pub struct Editor<H> {
     /// First visible row and cell.
     priv top: u64 = 0
     priv left: u64 = 0
+    /// Which part of the first visible row is on top, if long lines are wrapped. See wrap.blood.
+    priv top_part: u64 = 0
+    priv wrap: bool = false
+    /// Cells for the text in the last draw.
+    priv columns: u64 = 0
+    /// The parts of one line, and what they were cut for.
+    priv cuts: Vec<Cut> = []
+    priv cut_row: Option<CutFor> = .None
+    /// The cell that Up and Down go back to in longer rows.
+    priv goal: Option<u64> = .None
+    /// Brackets and quotes come with their partners. See pairs.blood.
+    priv pairs: bool = false
     /// Scrolled with the mouse, so drawing doesn't bring the caret into view until it moves.
     priv away: bool = false
     /// What the mouse took first, and what a drag adds.
@@ -46,9 +58,9 @@ pub struct Editor<H> {
     priv unit: Unit = .Character
     /// Rows shown by the last draw, for Page Up and Page Down.
     priv page: u64 = 1
-    priv method: ui.tokens.WidthMethod = .Unicode
-    /// Scratch buffers for drawing. `rows` are the lines on screen.
-    priv rows: Vec<u64> = []
+    priv cells: Cells = Cells {}
+    /// Scratch buffers for drawing. `rows` are those on screen.
+    priv rows: Vec<Strip> = []
     priv marks: Vec<Mark> = []
     priv runs: Vec<Run> = []
     /// The brackets to mark in this draw.
@@ -115,9 +127,9 @@ pub fn Editor.selected_text<H: Highlighter>(e: Editor<H>) -> str {
 pub fn Editor.select<H: Highlighter>(mut e: Editor<H>, from: u64, to: u64) {
     e.more.clear()
     e.whole = false
-    e.move_to(from)
+    move_to(mut e, from)
     e.anchor = .Some(e.caret())
-    e.move_to(to)
+    move_to(mut e, to)
 }
 
 pub fn Editor.select_all<H: Highlighter>(mut e: Editor<H>) { e.select(0, e.text.len()) }
@@ -211,7 +223,7 @@ pub fn Editor.goto<H: Highlighter>(mut e: Editor<H>, at: u64) {
     e.anchor = .None
     e.more.clear()
     e.whole = false
-    e.move_to(at)
+    move_to(mut e, at)
 }
 
 /// Moves the caret to a line and column, as `position` gives them, or to the nearest place.
@@ -220,9 +232,10 @@ pub fn Editor.goto_line<H: Highlighter>(mut e: Editor<H>, line: u64, column: u64
 }
 
 /// `TextInputState` has no caret setter, so this presses arrow keys. See docs/UPSTREAM.md, item 1.
-priv fn Editor.move_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
+priv fn move_to<H: Highlighter>(mut e: Editor<H>, at: u64) {
     e.steps.last = .Other
     e.away = false
+    e.goal = .None
     let want = std.num.min<u64>(at, e.text.len())
     let row = caret_row(e)
     let target = row_of(e.starts, want)
@@ -310,20 +323,22 @@ priv fn undoes(key: tui.KeyEvent) -> Option<bool> {
 
 priv fn Editor.move_by<H: Highlighter>(mut e: Editor<H>, code: u32, mods: u8) {
     e.steps.last = .Other
-    let row = caret_row(e)
     if code == terminal.KEY_PAGE_UP && mods == 0 {
-        let to = row
-        for _i in 0..e.page { to = row_above(e.folds, to) ?? { break } }
-        e.move_to_row(to)
+        let to = strip_with(mut e, e.caret())
+        for _i in 0..e.page { to = strip_above(mut e, to) ?? { break } }
+        move_to_strip(mut e, to)
     } else if code == terminal.KEY_PAGE_DOWN && mods == 0 {
-        let to = row
-        for _i in 0..e.page { to = row_below(e.folds, to, e.starts.len()) ?? { break } }
-        e.move_to_row(to)
+        let to = strip_with(mut e, e.caret())
+        for _i in 0..e.page { to = strip_below(mut e, to) ?? { break } }
+        move_to_strip(mut e, to)
     } else if code == terminal.KEY_HOME && mods == terminal.MOD_CTRL {
-        e.move_to(0)
+        move_to(mut e, 0)
     } else if code == terminal.KEY_END && mods == terminal.MOD_CTRL {
-        e.move_to(e.text.len())
+        move_to(mut e, e.text.len())
+    } else if mods == 0 && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) && step_strip(mut e, code == terminal.KEY_DOWN) {
+        // Done.
     } else {
+        e.goal = .None
         let from = e.caret()
         let _ = e.input.handle_key(tui.KeyEvent { code, mods })
         e.step_over(code, from)
@@ -344,9 +359,9 @@ priv fn Editor.step_over<H: Highlighter>(mut e: Editor<H>, code: u32, from: u64)
                 while caret_row(e) > f.head { e.press(terminal.KEY_UP) }
             }
         } else if e.caret() < from {
-            e.move_to(caret_end(e, f.head))
+            move_to(mut e, caret_end(e, f.head))
         } else {
-            e.move_to(if f.last + 1 < e.starts.len() { e.starts[f.last + 1] } else { from })
+            move_to(mut e, if f.last + 1 < e.starts.len() { e.starts[f.last + 1] } else { from })
         }
     }
 }
@@ -360,14 +375,16 @@ priv fn Editor.edit<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) {
     } else if key.code == terminal.KEY_TAB && key.mods == 0 && std.text.contains(e.selected_text(), "\n") {
         e.indent()
     } else if key.code == terminal.KEY_TAB && key.mods == 0 {
-        e.insert("    ")
+        e.insert(step_of(e))
+    } else if (types_text(key) && type_pair(mut e, key.code)) || (key.code == terminal.KEY_BACKSPACE && key.mods == 0 && erase_pair(mut e)) {
+        // Done.
     } else if selected && deletes(key) {
         e.insert("")
     } else if selected && types_text(key) {
         e.insert(std.text.from_scalar(key.code))
     } else if key.code == '}' && types_text(key) && e.closes_block_at(e.caret()) {
         let at = e.caret()
-        let _ = e.input.replace_range(at - TAB_WIDTH, at, "}")
+        let _ = e.input.replace_range(at - e.cells.tab, at, "}")
         sync(mut e)
     } else {
         let at = e.caret()
@@ -400,7 +417,7 @@ priv fn types_text(key: tui.KeyEvent) -> bool {
 /// line breaks as `\r`, and tabs become spaces, as when typed.
 pub fn Editor.paste<H: Highlighter>(mut e: Editor<H>, bytes: [u8]) {
     let raw = std.text.from_utf8_lossy(bytes)
-    let text = std.text.replace(std.text.replace(std.text.replace(raw, "\r\n", "\n"), "\r", "\n"), "\t", "    ")
+    let text = std.text.replace(std.text.replace(std.text.replace(raw, "\r\n", "\n"), "\r", "\n"), "\t", step_of(e))
     let buffer = std.bytes.Bytes.with_capacity(text.len())
     terminal.push_sanitized(mut buffer, text, true)
     let clean = std.bytes.Bytes.into_str_lossy(move buffer)
@@ -414,18 +431,24 @@ pub fn Editor.paste<H: Highlighter>(mut e: Editor<H>, bytes: [u8]) {
     e.insert(clean)
 }
 
-/// Moves to `row`, keeping the cell column where the line is long enough.
-priv fn Editor.move_to_row<H: Highlighter>(mut e: Editor<H>, row: u64) {
-    let col = cells_between(e.text, e.starts[caret_row(e)], e.caret(), e.method)
-    let to = caret_end(e, row)
-    e.move_to(byte_at_cell(e.text, e.starts[row], to, col, e.method))
-}
-
-/// Starts a line with the same indent, and one step more after an opening bracket.
+/// Starts a line with the same indent, and one step more after an opening bracket. With `set_pairs`, a
+/// closing bracket right after the caret goes to a line of its own.
 pub fn Editor.new_line<H: Highlighter>(mut e: Editor<H>) {
     let (list, _) = all_carets(e)
-    if list.len() > 1 { write_at(mut e, list, [line_break(e, left_of(c)) for c in list], .Other); return }
-    e.insert(line_break(e, left_of(list[0])))
+    let texts = [line_break(e, left_of(c)) for c in list]
+    let tails: Vec<u64> = []
+    for i in 0..list.len() {
+        let from = left_of(list[i])
+        let to = right_of(list[i])
+        let paired = e.pairs && from > 0 && to < e.text.len() && partner(e.text.byte(from - 1)) == .Some((e.text.byte(to), true))
+        let row = row_of(e.starts, from)
+        let tail = if paired { "\n${e.text[e.starts[row]..std.num.min<u64>(code_start(e, row), from)]}" } else { "" }
+        texts[i].push(tail)
+        tails.push(tail.len())
+    }
+    if list.len() == 1 && tails[0] == 0 { e.insert(texts[0]); return }
+    write_at(mut e, list, texts, .Other)
+    step_back(mut e, tails)
 }
 
 /// The line break to put at byte `at`, with the indent after it.
@@ -439,7 +462,7 @@ priv fn line_break<H: Highlighter>(e: Editor<H>, at: u64) -> str {
     line.push(e.text[from..code])
     if last > code {
         let c = e.text.byte(last - 1)
-        if c == '{' || c == '(' || c == '[' { push_spaces(mut line, TAB_WIDTH) }
+        if c == '{' || c == '(' || c == '[' { push_spaces(mut line, e.cells.tab) }
     }
     line
 }
@@ -447,7 +470,7 @@ priv fn line_break<H: Highlighter>(e: Editor<H>, at: u64) -> str {
 /// Whether a `}` typed here should move back one step: only spaces before it, and at least four.
 fn Editor.closes_block_at<H: Highlighter>(e: Editor<H>, at: u64) -> bool {
     let from = e.starts[row_of(e.starts, at)]
-    if at < from + TAB_WIDTH { return false }
+    if at < from + e.cells.tab { return false }
     for i in from..at { if e.text.byte(i) != ' ' { return false } }
     true
 }

@@ -39,10 +39,10 @@ test "reads which tests failed, where and why" {
         assert passed == 1 && failures == [
             Failure { place: at("a_tests.blood", 8, 30), message: "type_mismatch: expected `str` (w.nu)" },
             Failure { message: "request: alta bună" },
-            Failure { place: at("a_tests.blood", 4, 1), message: "$odd: assert failed: 1 != 2" },
-            Failure { place: at("cu loc/x.blood", 2, 1), message: "w.două: bounds_check: index 3 out of bounds for len 0" },
-            Failure { place: at("a_tests.blood", 7, 1), message: "w.lent: case timed out after 2000 ms" },
-            Failure { message: "w.alt: Crashed" },
+            Failure { place: at("a_tests.blood", 4, 1), message: "$odd: assert failed: 1 != 2", name: odd.clone() },
+            Failure { place: at("cu loc/x.blood", 2, 1), message: "w.două: bounds_check: index 3 out of bounds for len 0", name: "w.două" },
+            Failure { place: at("a_tests.blood", 7, 1), message: "w.lent: case timed out after 2000 ms", name: "w.lent" },
+            Failure { message: "w.alt: Crashed", name: "w.alt" },
         ]
         assert read_tests(output([], "{\"name\":\"\",\"why\":\"no matching tests\"}", 0), "/w") == .CantRun { why: "there are no tests" }
         for bad in ["", "{", "{}", "[]", "{\"choices\":[1],\"refusals\":[],\"passed\":0}"] { assert read_tests(bad, "/w") is .CantRun { .. } }
@@ -81,6 +81,38 @@ test "F5 tests the project, and Alt-E lists what failed" {
         r.send(F5)
         let _ = r.app.on_message(.TestsDone { id: 5, tested: .CantRun { why: "nu" } })
         assert r.app.testing.state == "Not tested: nu"
+    }
+}
+
+test "finds the test around a line" {
+    let text = "namespace w.x\n\ntest \"ț \\\"a\\\"\" {\n    assert true\n}\n\nfn a() {\n    b\n}\ntest \"scurt\" { c }\n// d\n"
+    let odd = "w.x.ț \"a\""
+    for (line, name) in [(1u64, ""), (3, odd.clone()), (4, odd.clone()), (5, odd.clone()), (6, ""), (8, ""), (10, "w.x.scurt"), (11, "")] {
+        assert test_at(text, line) == (if name == "" { .None } else { .Some(name.clone()) })
+    }
+}
+
+test "Alt-T runs the test at the caret, and Ctrl-F5 those that failed" {
+    provide { std.sys.MemFs } {
+        put_tests()?
+        let r = open_rig("/w/a_tests.blood")?
+        r.send("\u{1b}t")
+        assert r.app.test_order.take() is .None && shows(r, "The caret isn't in a test")
+        r.send("\u{1b}[15;5~")
+        assert shows(r, "No failed tests")
+        r.app.editor.goto_line(4)
+        r.send("\u{1b}t")
+        let odd = "w.ț (b.blood:7) at c.blood:1"
+        assert r.app.test_order.take() is .Some(TestOrder { id: 1, root: "/w", only }) && only == [odd.clone()].to_vec()
+        let _ = r.app.on_message(.TestsDone { id: 1, tested: .Ran { passed: 0, failures: [Failure { message: "a", name: odd.clone() }] } })
+        // One that is run alone leaves the others as they were.
+        r.app.editor.goto_line(7)
+        r.send("\u{1b}t")
+        let _ = r.app.on_message(.TestsDone { id: 2, tested: .Ran { passed: 0, failures: [Failure { message: "b", name: "w.lent" }] } })
+        r.send("\u{1b}[15;5~")
+        assert r.app.test_order.take() is .Some(TestOrder { id: 3, only, .. }) && only == [odd.clone(), "w.lent"].to_vec()
+        let _ = r.app.on_message(.TestsDone { id: 3, tested: .Ran { passed: 2, failures: [] } })
+        assert r.app.testing.failures.len() == 0 && r.app.testing.state == "2 tests passed"
     }
 }
 

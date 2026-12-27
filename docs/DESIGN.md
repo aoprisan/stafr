@@ -288,7 +288,9 @@ A pipe has no end to wait for, and a device may have none at all, so only regula
 - The list goes under the caret and the signature above it, so both fit. In the first line there is no row above, and the list wins.
 - Ctrl-Space falls back to words from the file, so the key is never useless in comments and strings.
 - Terminals differ in which function keys they pass on, so each but F1 has a second key with Alt. For declarations and uses, those are the ones of Emacs.
-- Renaming is one undo step. The caret stays on its text.
+- Renaming is one undo step in each open file. The caret stays on its text.
+- A rename answers with the text that its changes are for. If a file has another text by the time of the yes, nothing is renamed at all.
+- `auga` refuses to rename what it can't follow everywhere, because a wrong rename in a closed file is easy to miss. It also reads the project again as it would be, and refuses if a name there means something else than before.
 
 Release build on this project, 45 files and 6,539 lines, typical of three runs:
 
@@ -298,6 +300,7 @@ Release build on this project, 45 files and 6,539 lines, typical of three runs:
 | What can follow, after a change | 1.4 ms |
 | Meaning, declaration or uses | 6 ms |
 | All declarations | 1.3 ms |
+| Renaming in all files | 100 ms |
 
 Memory goes from 5 MB to 17 MB with the first question.
 
@@ -341,11 +344,51 @@ With 10,000 lines and 1,000 blocks, hiding all of them takes 0.3 ms with a highl
 - The lines are compared again after each change, but only for the newest text. Git itself runs only when the files may have changed: after a save, a change in the tree, or when the terminal gets the focus back.
 - Both commands only read. `--no-optional-locks` keeps them out of the way of your own `git`, and `core.fsmonitor=false` stops one setting with which a repository can start a program. Filters, such as those of Git LFS, still run as they do for `git status` in a shell, or their files would show as changed.
 - The widget only gets line numbers. It moves the signs along until the next answer.
+- Putting a change back only edits the text, as one undo step. Nothing here writes to the repository.
 
 ## Running tests
 
 - F5 runs `blood --json test` in the project's folder on a thread of its own, so checks after a save go on. Shift-F5 or quitting kills it with its process group.
 - It never runs by itself, because tests are programs and can do anything.
+
+## Running the program
+
+- F7 runs `blood run` on a thread of its own, through `sh`, which puts both output streams in one in the order of writing. Shift-F7, a new run or quitting kills it with its process group.
+- It gets no input. A program that needs a terminal can't share this one with the editor.
+- At most the last 5,000 lines are kept, and 200 KB between two messages, so a program that writes without end can't fill the memory or hold up the keys.
+
+## Linter
+
+- `blood lint` runs after a check without errors, because with errors it says nothing more. Its findings are hints: another colour, and never counted as errors.
+- Alt-I runs `blood lint --fix` for one file only, and only if it has no unsaved changes, since the linter writes the file itself. The new text then comes in as one undo step.
+
+## Files that change on disk
+
+- A thread looks at the open files once a second: size, time of change and inode. That works the same on every system and over the network, and needs no limits raised as `inotify` may.
+- A file without unsaved changes shows its new text, which undo takes back. One with changes is left alone. One that is gone stays open.
+
+## Commands and settings
+
+- The list of commands is also what the settings can give keys to. Each command stands for its usual key, so a new key does exactly the same, and there is only one place that handles it.
+- Settings are TOML, read with Blood's own package. An error leaves everything as it was and names the line or the setting.
+
+## Long lines
+
+- With wrapping, a row on the screen is a part of a line. Lines are cut only when they are drawn or the caret moves in them, so the size of the file doesn't matter.
+- A line is cut between two words where it can be, and its other rows start under its indent.
+- Processor time of the whole program at 160 by 50, for 50 keys, in a release build:
+
+| File | Typing | Typing, wrapped | Down | Down, wrapped |
+|---|--:|--:|--:|--:|
+| 10,000 lines of 505 bytes | 490 ms | 500 ms | 40 ms | 50 ms |
+| One line of 980 KB | 1,690 ms | 1,220 ms | 700 ms | 690 ms |
+| 100,000 lines of 127 bytes | 1,280 ms | 1,230 ms | 30 ms | 60 ms |
+
+## Pairs
+
+- A pair comes only where it helps: not right before a word, and for a quote not right after one.
+- An apostrophe has no partner, because it is often just that.
+- Typing the closing bracket passes the one that is there, so typing as if there were no pairs gives the same text.
 
 ## Several carets
 

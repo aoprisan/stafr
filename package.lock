@@ -12,8 +12,8 @@ Lock {
       name: "auga"
       url: "https://github.com/aoprisan/auga.git"
       version: "0.1.0"
-      commit: "77e064940dcdafcc26cf179842f61b8bd3a99782"
-      hash: "blake3:1e46b6cc9d4d2ce987e25205b7b71a86d4ac1ede7ac5979fc97b8aa3ddcccc8a"
+      commit: "1703cbccbdfbbb1a667df52e8609a7ae4bb07eec"
+      hash: "blake3:fa6288afb7d76b1d86ccd7edee87d113e0b3fd36dd876ef2c0d7f3ddc5260dd6"
       caps: [.Env, .Fs, .Stdio]
     }
     LockedDep {
@@ -56,6 +56,15 @@ Lock {
       deps: ["ansi", "ui.tokens"]
       caps: [.Env]
       allow_ffi: true
+    }
+    LockedDep {
+      name: "toml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:8544f6e7adf1b4ea304352f605ac062907ce7dd3cbe77fc09ad2acaf732c179c"
+      path: "pkg/toml"
     }
     LockedDep {
       name: "tui"

@@ -28,6 +28,27 @@ priv fn go_to(mut a: App, move to: Place) needs { std.sys.Fs } {
     if to.line > 1 || to.column > 1 { a.editor.goto_line(to.line, to.column) }
 }
 
+/// Reads a path with a place after it, such as `a.blood:12` or `a.blood:12:5:`, as compilers write it. A file
+/// whose name really ends like that comes first.
+priv fn read_place(typed: str) -> Place needs { std.sys.Fs } {
+    let whole = Place { path: typed.clone() }
+    if std.sys.Fs.exists(typed) ?? true { return whole }
+    let rest = if typed.ends_with(":") { typed[0..typed.len() - 1].clone() } else { typed.clone() }
+    let numbers: Vec<u64> = []
+    while numbers.len() < 2 {
+        let colon = std.text.rfind(rest, ":") ?? break
+        let number = std.text.parse_u64(rest[colon + 1..rest.len()]) ?? break
+        if number == 0 { break }
+        numbers.push(number)
+        rest = rest[0..colon].clone()
+        if (std.sys.Fs.exists(rest) ?? false) && !is_folder(rest) {
+            let line = numbers[numbers.len() - 1]
+            return Place { path: rest, line, column: if numbers.len() == 2 { numbers[0] } else { 1 } }
+        }
+    }
+    whole
+}
+
 /// Opens the file of a place in a new tab. Stays here if that fails.
 priv fn open_place(mut a: App, to: Place) needs { std.sys.Fs } {
     match move open_file(to.path) {

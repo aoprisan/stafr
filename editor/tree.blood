@@ -140,6 +140,7 @@ priv fn show_tree(mut a: App) needs { std.sys.Fs } {
     a.tree.reveal(a.file.path)
     a.tree.shown = true
     a.tree.focused = true
+    a.output.focused = false
     a.disk += 1
     forget_aid(mut a)
 }
@@ -274,8 +275,7 @@ pub fn Tree.hint(t: Tree, first: bool) -> str {
 
 /// Draws the tree over the `width` by `height` cells at the top left, with the path `file` standing
 /// out. `focused` is whether keys go to it now.
-priv fn draw_tree(mut v: tui.View<Msg>, mut t: Tree, file: str, focused: bool, width: u64, height: u64) {
-    let palette = stafr.palette_for<Msg>(v)
+priv fn draw_tree(mut v: tui.View<Msg>, mut t: Tree, file: str, focused: bool, width: u64, height: u64, palette: stafr.Palette) {
     let here = t.below_root(file)
     t.page = std.num.max<u64>(height, 2) - 1
     if t.chosen < t.top && !t.away { t.top = t.chosen }

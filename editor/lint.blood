@@ -1,0 +1,64 @@
+/// What `blood lint` finds, after a check that found no errors, and fixing it.
+namespace editor
+
+pub const LINT: [str; 3] = ["blood", "--json", "lint"]
+pub const FIX: [str; 3] = ["blood", "lint", "--fix"]
+
+/// Hints, each with its file as the compiler names it, and how many name no place.
+@derive(std.Eq, std.Show)
+pub struct Hints { pub found: Vec<(str, stafr.Problem)> = [], pub unplaced: u64 = 0 }
+
+/// Reads the linter's JSON.
+priv fn read_hints(json: [u8]) -> Hints fails { std.json.Bad } {
+    let out = Hints {}
+    let list = std.json.Cursor.new(json).field("findings")?
+    while list.next_elem()? is .Some(item) {
+        let rule = item.field("rule")?.as_str()?
+        let fix = item.opt_str("suggestion")?.unwrap_or("")
+        let message = "${item.field("message")?.as_str()?} ($rule)${if fix == "" { "" } else { ". To fix: $fix" }}"
+        let .Some(span) = item.opt_field("span")? else { out.unplaced += 1; continue }
+        let problem = stafr.Problem { line: span.field("line")?.as_u64()?, column: span.field("col")?.as_u64()?, message, hint: true }
+        out.found.push((span.field("file")?.as_str()?, problem))
+    }
+    out
+}
+
+/// Hands on what the linter found in the projects that were just checked.
+priv fn on_linted(mut a: App, id: u64, hints: Hints) {
+    if id != a.last_check { return }
+    a.report.found = hints.found.clone()
+    a.report.unplaced = hints.unplaced
+    let root = a.report.root.clone()
+    swap_out(mut a)
+    for p in 0..a.panes.len() {
+        for at in 0..a.panes[p].docs.len() { if root != "" && a.panes[p].docs[at].check_root == root { a.panes[p].docs[at].take_hints(hints) } }
+    }
+    swap_in(mut a)
+}
+
+priv fn Doc.take_hints(mut d: Doc, hints: Hints) {
+    d.show_found(hints.found)
+    let total = hints.found.len() + hints.unplaced
+    d.check_state = if total == 0 { "No errors" } else { "No errors, ${some(total, "hint", "hints")}" }
+}
+
+/// Lets the linter fix what it can in the file in use.
+priv fn fix_file(mut a: App) needs { std.sys.Fs } {
+    if a.modified() || a.file.is_new() { a.note = "Save first: the linter works on the file on disk"; return }
+    let hints = false
+    for p in a.editor.problems() { if p.hint { hints = true } }
+    if !hints { a.note = if a.checking != "" { "Still checking" } else { "The linter found nothing in this file" }; return }
+    let .Some(r) = request_for(a.file.path, a.last_check) else { return }
+    a.fixing = .Some((a.file.path.clone(), a.saved.clone()))
+    a.request = .Some(Request { fixes: true, ..r })
+    a.note = "Fixing"
+}
+
+/// Loads the file that the linter wrote, unless the watcher did already.
+priv fn on_fixed(mut a: App, good: bool) needs { std.sys.Fs } {
+    let .Some((path, before)) = a.fixing.take() else { return }
+    if !good { a.note = "Can't run the linter"; return }
+    on_disk(mut a, [path.clone()])
+    let now = std.sys.Fs.read_text(path) ?? { a.note = "Can't read ${name_of(path)}"; return }
+    a.note = if now == before { "Nothing here can be fixed by itself" } else if a.file.path == path && !a.modified() { "Fixed. Ctrl-Z undoes it" } else { "Fixed ${name_of(path)}" }
+}

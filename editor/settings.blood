@@ -1,0 +1,152 @@
+/// What the user has set: keys, colours and a few habits of the text. It comes from one TOML file.
+namespace editor
+
+pub struct Settings {
+    /// Cells of a tab, and the spaces that the Tab key puts in.
+    pub tab_width: u64 = stafr.TAB_WIDTH
+    /// Whether long lines go on in the next row.
+    pub wrap: bool = false
+    /// Whether typing a bracket or quote also puts in its partner.
+    pub pairs: bool = true
+    pub dark: stafr.Palette = stafr.DARK
+    pub light: stafr.Palette = stafr.LIGHT
+    /// Own keys, and those of the program that they stand for. `None` turns a key off.
+    pub keys: Vec<(tui.KeyEvent, Option<tui.KeyEvent>)> = []
+}
+
+/// What a new settings file says. Everything is a comment, so it changes nothing.
+const TEMPLATE: str = r##"# Settings of stafr. They count as soon as this file is saved.
+# Remove the # before a line to use it.
+
+# Cells of a tab, and the spaces that the Tab key puts in.
+# tab_width = 4
+
+# Show long lines in several rows. Alt-Z changes it until the program ends.
+# wrap = false
+
+# Put in the closing bracket or quote with the opening one.
+# pairs = true
+
+# Own keys. Alt-X lists the commands, and the names that they have here
+# are in https://github.com/aoprisan/stafr#settings
+# "none" turns a key off.
+[keys]
+# "alt-q" = "quit"
+# "f7" = "none"
+
+# Colours on a dark ground, and with [light] on a light one: keyword, type,
+# string, number, comment, attribute, function, problem, hint, gutter,
+# current_gutter, current_line, selection, found, bracket.
+[dark]
+# comment = "#7F848E"
+"##
+
+const MOST_TAB: i64 = 16
+
+/// Where the settings are, or "" if there is no place for them.
+pub fn settings_file() -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? {
+        let home = std.sys.Env.var_non_empty("HOME") ?? { return "" }
+        std.path.join(home, ".config")
+    }
+    let path = std.path.join(folder, "stafr/settings.toml")
+    std.sys.Fs.resolve(path) ?? path
+}
+
+/// Reads settings, or says what is wrong with them.
+pub fn read_settings(text: str) -> std.Result<Settings, str> {
+    let root = toml.parse(text) catch { toml.Error { line, msg, .. } => return .Err("line $line: $msg") }
+    let s = Settings {}
+    let .Table { entries } = root else { return .Ok(s) }
+    for e in entries {
+        let name = e.key.clone()
+        if name == "tab_width" {
+            let .Int { v } = e.value else { return .Err("tab_width must be a number") }
+            if v < 1 || v > MOST_TAB { return .Err("tab_width must be from 1 to $MOST_TAB") }
+            s.tab_width = v.to_u64()
+        } else if name == "wrap" || name == "pairs" {
+            let .Bool { v } = e.value else { return .Err("$name must be true or false") }
+            if name == "wrap" { s.wrap = v } else { s.pairs = v }
+        } else if name == "dark" || name == "light" {
+            let .Table { entries: colours } = e.value else { return .Err("$name must be a table") }
+            for c in colours {
+                let value = colour_from(c.value) ?? { return .Err("${c.key} must be a colour such as \"#7F848E\"") }
+                let known = if name == "dark" { set_colour(mut s.dark, c.key, value) } else { set_colour(mut s.light, c.key, value) }
+                if !known { return .Err("there is no colour ${c.key}") }
+            }
+        } else if name == "keys" {
+            let .Table { entries: keys } = e.value else { return .Err("keys must be a table") }
+            for k in keys {
+                let key = parse_key(k.key) ?? { return .Err("${k.key} isn't a key") }
+                let .Str { v: command } = k.value else { return .Err("${k.key} needs the name of a command") }
+                if command == "none" { s.keys.push((key, .None)); continue }
+                s.keys.push((key, .Some(key_of(command) ?? { return .Err("there is no command $command") })))
+            }
+        } else {
+            return .Err("there is no setting $name")
+        }
+    }
+    .Ok(s)
+}
+
+priv fn colour_from(value: toml.Value) -> Option<tui.Color> {
+    let .Str { v } = value else { return .None }
+    if v.len() != 7 || v.byte(0) != '#' { return .None }
+    let b = try { std.text.from_hex(v[1..7].clone())? } catch { std.Malformed { .. } => return .None }
+    .Some(tui.Color.rgb(b[0], b[1], b[2]))
+}
+
+/// Changes a colour by its name in the file. Returns false if there is none.
+priv fn set_colour(mut p: stafr.Palette, name: str, to: tui.Color) -> bool {
+    match name {
+        "gutter" => { p.gutter = to },
+        "current_gutter" => { p.current_gutter = to },
+        "current_line" => { p.current_line = to },
+        "keyword" => { p.keyword = to },
+        "type" => { p.type_name = to },
+        "string" => { p.string = to },
+        "number" => { p.number = to },
+        "comment" => { p.comment = to },
+        "attribute" => { p.attribute = to },
+        "function" => { p.function = to },
+        "problem" => { p.problem = to },
+        "hint" => { p.hint = to },
+        "selection" => { p.selection = to },
+        "found" => { p.found = to },
+        "bracket" => { p.bracket = to },
+        _ => return false,
+    }
+    true
+}
+
+/// Reads the settings file again. If something is wrong with it, says so and changes nothing.
+pub fn App.read_settings(mut a: App) needs { std.sys.Fs } {
+    if a.settings_path == "" { return }
+    if !(std.sys.Fs.exists(a.settings_path) ?? true) { a.settings = Settings {}; return }
+    let text = std.sys.Fs.read_text(a.settings_path) catch {
+        std.sys.IoError { kind, .. } => { a.note = "Settings: ${kind.message()}"; return },
+        std.Malformed { .. } => { a.note = "Settings: not UTF-8"; return },
+    }
+    match move read_settings(text) {
+        .Ok(s) => { a.settings = move s },
+        .Err(why) => { a.note = "Settings not used: $why" },
+    }
+}
+
+/// Opens the settings file, or a new one that says what there is to set.
+priv fn open_settings(mut a: App) needs { std.sys.Fs } {
+    if a.settings_path == "" { a.note = "No home folder for the settings"; return }
+    try { std.sys.Fs.make_dir_all(std.path.parent(a.settings_path) ?? "/")? } catch {
+        std.sys.IoError { kind, .. } => { a.note = "No settings: ${kind.message()}"; return },
+    }
+    let path = a.settings_path.clone()
+    go_to(mut a, Place { path })
+    if a.file.path == a.settings_path && a.file.is_new() && a.editor.text() == "" { a.editor.set_text(TEMPLATE); a.editor.goto(0) }
+}
+
+/// Gives an editor the settings of the text.
+priv fn fit(mut e: stafr.Editor<Colours>, s: Settings) {
+    e.set_tab_width(s.tab_width)
+    e.set_wrap(s.wrap)
+    e.set_pairs(s.pairs)
+}

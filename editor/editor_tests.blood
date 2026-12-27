@@ -406,7 +406,7 @@ test "a newer request replaces a running check, and closing stops one" {
         let results = std.sync.Channel.unbounded<Msg>()
         let begun = std.perf.now_ns()
         let first = scope {
-            let checker = fork { serve_checks(requests, script) { move msg => let _ = results.send(move msg) } }
+            let checker = fork { serve_checks(requests, script, []) { move msg => let _ = results.send(move msg) } }
             let _ = requests.try_send(check_request(1, "/"))
             // Returns once the check has started and written to the pipe.
             let _ = std.sys.Fs.read(pipe) ?? []
@@ -433,7 +433,7 @@ test "a missing compiler is reported, not fatal" {
         let results: Vec<str> = []
         let _ = requests.try_send(check_request(1, "/"))
         std.sync.Channel.close(requests)
-        serve_checks(requests, ["no-such-stafr-compiler"]) { move msg =>
+        serve_checks(requests, ["no-such-stafr-compiler"], []) { move msg =>
             match move msg {
                 .CheckDone { outcome: .Failed { why }, .. } => results.push(why),
                 .CheckDone { outcome: .Checked { .. }, .. } => results.push("checked"),
