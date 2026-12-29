@@ -455,10 +455,10 @@ priv fn draw_offers(mut v: tui.View<Msg>, mut a: App, full: u64, room: u64) {
     beside_caret(mut v, "offers", a, column, width, rows, room, false) { mut v =>
         for i in offers.top..offers.top + rows {
             let item: view auga.Item = offers.all[offers.shown[i]]
-            let background = if i == offers.chosen { palette.selection } else { tui.Color.default() }
+            let background = if i == offers.chosen { palette.selection } else { ui.tokens.PackedColor.default() }
             v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), gap: 2, clip: true }) { v =>
                 v.text_untrusted(item.label, tui.TextOptions { width: tui.Sizing.fixed(names.to_u16()) })
-                v.text_untrusted(detail_of(item), tui.TextOptions { width: .Fill, foreground: if i == offers.chosen { tui.Color.default() } else { palette.gutter } })
+                v.text_untrusted(detail_of(item), tui.TextOptions { width: .Fill, foreground: if i == offers.chosen { ui.tokens.PackedColor.default() } else { palette.gutter } })
             }
         }
     }

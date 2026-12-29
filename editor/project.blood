@@ -85,16 +85,19 @@ pub fn project_of(path: str) -> str needs { std.sys.Fs } {
 /// The files and folders below `folder`, without hidden ones and those that Git ignores.
 pub fn list_files(folder: str) -> Picker needs { std.sys.Fs } {
     let p = Picker { folder: from_here(folder) }
-    let walk = walk.Walk.new(walk.Options.new([folder.clone()]))
+    let walk = walk.Walk.new(walk.Options.from_strs([folder.clone()]))
     let seen = 0u64
     while walk.next() is .Some(entry) {
         seen += 1
         if p.files.len() == MOST_FILES || seen > MOST_ENTRIES { p.cut_short = true; break }
+        // Paths are text here, so a name that isn't UTF-8 is left out.
+        let rel = entry.rel.to_str() ?? { continue }
+        let path = entry.path.to_str() ?? { continue }
         // The walk doesn't follow links, but one may lead to a file.
-        let wanted = entry.kind is .File || (entry.kind is .Symlink && kind_at(entry.path) is .Some(.File))
-        if wanted { p.files.push(entry.rel.clone()) }
+        let wanted = entry.kind is .File || (entry.kind is .Symlink && kind_at(path) is .Some(.File))
+        if wanted { p.files.push(rel.clone()) }
         // The folder itself comes first, without a name.
-        if entry.kind is .Dir && entry.rel != "" && entry.rel != "." { p.folders.push(entry.rel.clone()) }
+        if entry.kind is .Dir && rel != "" && rel != "." { p.folders.push(rel.clone()) }
     }
     p.files.sort()
     p
@@ -170,12 +173,12 @@ priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64, palette: staf
     if p.chosen >= p.top + p.rows { p.top = p.chosen + 1 - p.rows }
     v.col(tui.Box { width: .Fill, height: tui.Sizing.fixed(rows.to_u16()), clip: true }) { v =>
         for i in p.top..std.num.min<u64>(p.top + rows, p.shown.len()) {
-            let background = if i == p.chosen { palette.selection } else { tui.Color.default() }
+            let background = if i == p.chosen { palette.selection } else { ui.tokens.PackedColor.default() }
             v.row(tui.Box { background, width: .Fill, height: tui.Sizing.fixed(1), padding: tui.Insets.x(1), clip: true }) { v =>
                 if p.marks.len() > 0 { draw_found(mut v, p, p.shown[i], i == p.chosen, palette); return }
                 // A name on disk can hold any character. The end of a long path says the most.
                 v.text_untrusted(p.files[p.shown[i]], tui.TextOptions { width: .Fill, cut: if p.places.len() > 0 { .Right } else { .Left } })
-                if p.keys.len() > 0 { v.text(p.keys[p.shown[i]], tui.TextOptions { foreground: if i == p.chosen { tui.Color.default() } else { palette.gutter } }) }
+                if p.keys.len() > 0 { v.text(p.keys[p.shown[i]], tui.TextOptions { foreground: if i == p.chosen { ui.tokens.PackedColor.default() } else { palette.gutter } }) }
             }
         }
     }
@@ -184,10 +187,10 @@ priv fn draw_files(mut v: tui.View<Msg>, mut p: Picker, rows: u64, palette: staf
 /// Draws a line with the text that was found in it standing out.
 priv fn draw_found(mut v: tui.View<Msg>, p: Picker, i: u64, chosen: bool, palette: stafr.Palette) {
     let (line, mark) = (p.files[i].clone(), p.marks[i])
-    v.text_untrusted("${p.names[i]}  ", tui.TextOptions { foreground: if chosen { tui.Color.default() } else { palette.gutter } })
+    v.text_untrusted("${p.names[i]}  ", tui.TextOptions { foreground: if chosen { ui.tokens.PackedColor.default() } else { palette.gutter } })
     v.text_untrusted(line[0..mark.start])
     v.text_untrusted(line[mark.start..mark.end], tui.TextOptions { bold: true, underline: p.with is .None, strike: p.with is .Some(_) })
-    if p.with is .Some(new) { v.text_untrusted(new, tui.TextOptions { bold: true, foreground: if chosen { tui.Color.default() } else { palette.string } }) }
+    if p.with is .Some(new) { v.text_untrusted(new, tui.TextOptions { bold: true, foreground: if chosen { ui.tokens.PackedColor.default() } else { palette.string } }) }
     v.text_untrusted(line[mark.end..line.len()])
 }
 

@@ -59,9 +59,9 @@ priv fn signs_shown<H: Highlighter>(e: Editor<H>) -> Vec<Option<LineChange>> {
     out
 }
 
-priv fn sign_of(change: Option<LineChange>, palette: Palette) -> (str, tui.Color) {
+priv fn sign_of(change: Option<LineChange>, palette: Palette) -> (str, ui.tokens.PackedColor) {
     match change {
-        .None => (" ", tui.Color.default()),
+        .None => (" ", ui.tokens.PackedColor.default()),
         .Some(.Added) => ("▎", palette.string),
         .Some(.Changed) => ("▎", palette.type_name),
         .Some(.DeletedBelow) => ("▁", palette.problem),

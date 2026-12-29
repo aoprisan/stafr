@@ -93,20 +93,20 @@ test "shows text, line numbers and the cursor" {
 
 test "a multi-line string is coloured to its end, also after edits above it" {
     let r = rig("let s = \"\"\"\nfn a\n\"\"\"\nfn b")
-    assert r.colour(3, 1) == DARK.string.to_term()
-    assert r.colour(3, 3) == DARK.keyword.to_term()
+    assert r.colour(3, 1) == terminal.unpack_color(DARK.string.raw())
+    assert r.colour(3, 3) == terminal.unpack_color(DARK.keyword.raw())
     r.keys("// ")
-    assert r.colour(3, 1) == DARK.keyword.to_term()
+    assert r.colour(3, 1) == terminal.unpack_color(DARK.keyword.raw())
     r.key('z', terminal.MOD_CTRL)
     r.key('z', terminal.MOD_CTRL)
     r.key('z', terminal.MOD_CTRL)
-    assert r.colour(3, 1) == DARK.string.to_term()
+    assert r.colour(3, 1) == terminal.unpack_color(DARK.string.raw())
 }
 
 test "marks the whole current line and only that line" {
     let r = rig("ab\ncd")
     r.key(terminal.KEY_DOWN)
-    let bg = DARK.current_line.to_term()
+    let bg = terminal.unpack_color(DARK.current_line.raw())
     for col in 3u64..COLS.to_u64() {
         assert terminal.cell_style(r.app.rt.grid, col, 1).bg == bg
         assert !(terminal.cell_style(r.app.rt.grid, col, 0).bg == bg)
@@ -366,7 +366,7 @@ test "marks a problem in the text and the gutter, counting characters" {
     r.e.set_problems(r.e.text().to_owned(), [problem(2, 11, "nu există"), problem(2, 5, "text")])
     r.draw()
     assert r.app.row(0) == " 1 fn ăț() {" && r.app.row(1) == "!2   f(\"🛒ș\", totul)"
-    assert r.colour(0, 1) == DARK.problem.to_term() && r.colour(15, 1) == DARK.problem.to_term()
+    assert r.colour(0, 1) == terminal.unpack_color(DARK.problem.raw()) && r.colour(15, 1) == terminal.unpack_color(DARK.problem.raw())
     // `f(`, then the string over cells 7 to 11, `, `, the word over 14 to 18, `)`.
     for col in 3u64..20 { assert r.underlined(col, 1) == ((col >= 7 && col < 12) || (col >= 14 && col < 19)) }
     assert !r.underlined(3, 0)
@@ -506,7 +506,7 @@ test "shows the selection, also on empty lines and line breaks" {
     let r = rig("ab ț\n\ncd")
     r.e.select(1, 8)
     r.draw()
-    let on = DARK.selection.to_term()
+    let on = terminal.unpack_color(DARK.selection.raw())
     for (col, row, want) in [(3u64, 0u64, false), (4, 0, true), (6, 0, true), (7, 0, true), (8, 0, false), (3, 1, true), (4, 1, false), (3, 2, true), (4, 2, false)] {
         assert (r.background(col, row) == on) == want
     }
@@ -544,14 +544,14 @@ test "shows matches, the selected one apart, and keeps up with edits" {
     let r = rig("aa ț aa\naa")
     let _ = r.e.find("AA", 0)
     r.draw()
-    assert r.background(3, 0) == DARK.selection.to_term()
-    assert r.background(8, 0) == DARK.found.to_term() && r.background(3, 1) == DARK.found.to_term()
-    assert !(r.background(6, 0) == DARK.found.to_term())
+    assert r.background(3, 0) == terminal.unpack_color(DARK.selection.raw())
+    assert r.background(8, 0) == terminal.unpack_color(DARK.found.raw()) && r.background(3, 1) == terminal.unpack_color(DARK.found.raw())
+    assert !(r.background(6, 0) == terminal.unpack_color(DARK.found.raw()))
     r.key(terminal.KEY_DELETE)
-    assert r.e.match_count() == 2 && r.background(6, 0) == DARK.found.to_term()
+    assert r.e.match_count() == 2 && r.background(6, 0) == terminal.unpack_color(DARK.found.raw())
     r.e.search("")
     r.draw()
-    assert r.e.match_count() == 0 && !(r.background(3, 1) == DARK.found.to_term())
+    assert r.e.match_count() == 0 && !(r.background(3, 1) == terminal.unpack_color(DARK.found.raw()))
 }
 
 test "finds the same matches as a plain scan" {
@@ -607,9 +607,9 @@ test "marks from a careless highlighter are put right" {
 test "the caller can choose the palette" {
     let e = Editor.new("ș", Plain {})
     let app = tui.TestApp.new<Msg>(20, 1)
-    let palette = Palette { current_line: tui.Color.hex(0x112233), ..DARK }
+    let palette = Palette { current_line: ui.tokens.PackedColor.hex(0x112233), ..DARK }
     let _ = app.draw { mut v => editor(mut v, "code", mut e, 20, 1, .Some(palette)) }
-    assert terminal.cell_style(app.rt.grid, 3, 0).bg == palette.current_line.to_term()
+    assert terminal.cell_style(app.rt.grid, 3, 0).bg == terminal.unpack_color(palette.current_line.raw())
 }
 
 test "undo takes back a word, not a letter" {
@@ -754,7 +754,7 @@ test "shows and follows a pair of brackets, but not in strings and comments" {
     let r = rig("f(\"ț)\", [🛒], //)\n g())\nx)")
     r.e.goto(1)
     r.draw()
-    let dark = DARK.bracket.to_term()
+    let dark = terminal.unpack_color(DARK.bracket.raw())
     assert r.background(4, 0) == dark && r.background(7, 1) == dark
     assert r.background(6, 0) != dark && r.background(18, 0) != dark && r.background(6, 1) != dark
     assert r.e.goto_bracket() && r.e.position() == (2, 5)

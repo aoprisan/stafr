@@ -1,6 +1,6 @@
 # Problems found in Blood and tui
 
-All of these were found in 0.0.20. Item 2 is fixed in 0.0.23. Items 2, 7 and 8 are reported upstream, the others not yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 3, 5 and 7, so a fixed version shows up as a failing test.
+All of these were found in 0.0.20. Item 2 is fixed in 0.0.23, and the first half of item 7 in 0.0.26. Items 2, 7 and 8 are reported upstream, the others not yet. Tests in `stafr/upstream_tests.blood` pin the behaviour of 1, 3, 5 and 7, so a fixed version shows up as a failing test.
 
 ## 1. `TextInputState` has no way to place the caret
 
@@ -45,17 +45,17 @@ With the default limit of 64 edits, undo reaches back only 64 characters. The li
 
 `View.canvas` needs an `after_paint` callback, which only `render_with_canvas` and `paint_with_canvas` take. An app that draws on a canvas has to write its own event loop.
 
-## 7. Pasting drops carriage returns, which joins the lines
+## 7. Pasting drops carriage returns, which joins the lines (fixed in 0.0.26)
 
 Reported as [anomalyco/blood#3826](https://github.com/anomalyco/blood/issues/3826).
 
 ```blood
 let input = tui.TextInputState.multiline()
 let _ = input.paste("one\rtwo")
-assert input.text() == "onetwo"
+assert input.text() == "one\ntwo" // "onetwo" before 0.0.26
 ```
 
-xterm and tmux send the line breaks of a bracketed paste as `\r`, so a pasted block arrives as one line. `paste` also turns each tab into one space, which breaks indentation. stafr converts both before calling `paste`. **Suggested fix:** turn `\r\n` and `\r` into `\n` in a multi-line input.
+xterm and tmux send the line breaks of a bracketed paste as `\r`, so a pasted block arrived as one line. `paste` still turns each tab into one space, which breaks indentation. stafr converts both before calling `paste`.
 
 ## 8. A `str` result keeps borrowing a slice argument
 

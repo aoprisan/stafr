@@ -5,64 +5,64 @@ namespace stafr
 /// colour, so `selection` and `found` only have to suit that.
 @derive(Copy)
 pub struct Palette {
-    pub gutter: tui.Color
-    pub current_gutter: tui.Color
-    pub current_line: tui.Color
-    pub keyword: tui.Color
-    pub type_name: tui.Color
-    pub string: tui.Color
-    pub number: tui.Color
-    pub comment: tui.Color
-    pub attribute: tui.Color
-    pub function: tui.Color
-    pub problem: tui.Color
+    pub gutter: ui.tokens.PackedColor
+    pub current_gutter: ui.tokens.PackedColor
+    pub current_line: ui.tokens.PackedColor
+    pub keyword: ui.tokens.PackedColor
+    pub type_name: ui.tokens.PackedColor
+    pub string: ui.tokens.PackedColor
+    pub number: ui.tokens.PackedColor
+    pub comment: ui.tokens.PackedColor
+    pub attribute: ui.tokens.PackedColor
+    pub function: ui.tokens.PackedColor
+    pub problem: ui.tokens.PackedColor
     /// For a problem that is only a hint.
-    pub hint: tui.Color
-    pub selection: tui.Color
-    pub found: tui.Color
+    pub hint: ui.tokens.PackedColor
+    pub selection: ui.tokens.PackedColor
+    pub found: ui.tokens.PackedColor
     /// Behind a pair of brackets.
-    pub bracket: tui.Color
+    pub bracket: ui.tokens.PackedColor
 }
 
 pub const DARK: Palette = Palette {
-    gutter: tui.Color.hex(0x5C6370),
-    current_gutter: tui.Color.hex(0xABB2BF),
-    current_line: tui.Color.hex(0x2C313A),
-    keyword: tui.Color.hex(0xC792EA),
-    type_name: tui.Color.hex(0xE5C07B),
-    string: tui.Color.hex(0x98C379),
-    number: tui.Color.hex(0xD19A66),
-    comment: tui.Color.hex(0x7F848E),
-    attribute: tui.Color.hex(0x56B6C2),
-    function: tui.Color.hex(0x61AFEF),
-    problem: tui.Color.hex(0xFF6B70),
-    hint: tui.Color.hex(0x56B6C2),
-    selection: tui.Color.hex(0x264F78),
-    found: tui.Color.hex(0x594300),
-    bracket: tui.Color.hex(0x4B5263),
+    gutter: ui.tokens.PackedColor.hex(0x5C6370),
+    current_gutter: ui.tokens.PackedColor.hex(0xABB2BF),
+    current_line: ui.tokens.PackedColor.hex(0x2C313A),
+    keyword: ui.tokens.PackedColor.hex(0xC792EA),
+    type_name: ui.tokens.PackedColor.hex(0xE5C07B),
+    string: ui.tokens.PackedColor.hex(0x98C379),
+    number: ui.tokens.PackedColor.hex(0xD19A66),
+    comment: ui.tokens.PackedColor.hex(0x7F848E),
+    attribute: ui.tokens.PackedColor.hex(0x56B6C2),
+    function: ui.tokens.PackedColor.hex(0x61AFEF),
+    problem: ui.tokens.PackedColor.hex(0xFF6B70),
+    hint: ui.tokens.PackedColor.hex(0x56B6C2),
+    selection: ui.tokens.PackedColor.hex(0x264F78),
+    found: ui.tokens.PackedColor.hex(0x594300),
+    bracket: ui.tokens.PackedColor.hex(0x4B5263),
 }
 
 pub const LIGHT: Palette = Palette {
-    gutter: tui.Color.hex(0x9D9D9F),
-    current_gutter: tui.Color.hex(0x383A42),
-    current_line: tui.Color.hex(0xE9EBEF),
-    keyword: tui.Color.hex(0xA626A4),
-    type_name: tui.Color.hex(0x986801),
-    string: tui.Color.hex(0x3F7F3E),
-    number: tui.Color.hex(0xA8480B),
-    comment: tui.Color.hex(0x75777D),
-    attribute: tui.Color.hex(0x0A7285),
-    function: tui.Color.hex(0x2F60D0),
-    problem: tui.Color.hex(0xC4001A),
-    hint: tui.Color.hex(0x0A7285),
-    selection: tui.Color.hex(0xB9D3FA),
-    found: tui.Color.hex(0xFFE58A),
-    bracket: tui.Color.hex(0xC9CED8),
+    gutter: ui.tokens.PackedColor.hex(0x9D9D9F),
+    current_gutter: ui.tokens.PackedColor.hex(0x383A42),
+    current_line: ui.tokens.PackedColor.hex(0xE9EBEF),
+    keyword: ui.tokens.PackedColor.hex(0xA626A4),
+    type_name: ui.tokens.PackedColor.hex(0x986801),
+    string: ui.tokens.PackedColor.hex(0x3F7F3E),
+    number: ui.tokens.PackedColor.hex(0xA8480B),
+    comment: ui.tokens.PackedColor.hex(0x75777D),
+    attribute: ui.tokens.PackedColor.hex(0x0A7285),
+    function: ui.tokens.PackedColor.hex(0x2F60D0),
+    problem: ui.tokens.PackedColor.hex(0xC4001A),
+    hint: ui.tokens.PackedColor.hex(0x0A7285),
+    selection: ui.tokens.PackedColor.hex(0xB9D3FA),
+    found: ui.tokens.PackedColor.hex(0xFFE58A),
+    bracket: ui.tokens.PackedColor.hex(0xC9CED8),
 }
 
-pub fn Palette.of(p: Palette, kind: Kind) -> tui.Color {
+pub fn Palette.of(p: Palette, kind: Kind) -> ui.tokens.PackedColor {
     match kind {
-        .Plain => tui.Color.default(),
+        .Plain => ui.tokens.PackedColor.default(),
         .Keyword => p.keyword,
         .Type => p.type_name,
         .String => p.string,
@@ -227,8 +227,8 @@ pub fn editor<Msg, H: Highlighter>(mut v: tui.View<Msg>, key: str, mut e: Editor
 
 priv fn style_of(run: Run, palette: Palette, current: bool) -> tui.Style {
     tui.Style {
-        foreground: if run.selected || run.found { tui.Color.default() } else if run.problem { if run.hint { palette.hint } else { palette.problem } } else { palette.of(run.kind) },
-        background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { tui.Color.default() },
+        foreground: if run.selected || run.found { ui.tokens.PackedColor.default() } else if run.problem { if run.hint { palette.hint } else { palette.problem } } else { palette.of(run.kind) },
+        background: if run.selected { palette.selection } else if run.found { palette.found } else if run.bracket { palette.bracket } else if current { palette.current_line } else { ui.tokens.PackedColor.default() },
         bold: run.kind is .Keyword || run.bracket,
         underline: run.problem,
         reverse: run.caret,

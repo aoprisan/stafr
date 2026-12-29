@@ -534,7 +534,7 @@ priv fn draw_tabs(mut v: tui.View<Msg>, mut a: App, pane: u64, area: Area) {
             v.text(" ${names[i]} ${if modified { "●" } else { "×" }} ", tui.TextOptions {
                 width: tui.Sizing.fixed(wide.to_u16()),
                 bold: shows,
-                foreground: if shows { tui.Color.default() } else { palette.gutter },
+                foreground: if shows { ui.tokens.PackedColor.default() } else { palette.gutter },
                 background: if used { palette.selection } else if shows { palette.current_line } else { raised },
             })
             x += wide

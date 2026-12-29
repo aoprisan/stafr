@@ -65,7 +65,7 @@ test "colours .blood files only" {
         put("/a.md", "fn a")?
         let code = open_rig("/a.blood")?
         let prose = open_rig("/a.md")?
-        assert terminal.cell_style(code.term.rt.grid, 3, 0).fg == stafr.DARK.keyword.to_term()
+        assert terminal.cell_style(code.term.rt.grid, 3, 0).fg == terminal.unpack_color(stafr.DARK.keyword.raw())
         assert terminal.cell_style(prose.term.rt.grid, 3, 0).fg == terminal.cell_style(prose.term.rt.grid, 6, 0).fg
     }
 }
@@ -450,7 +450,7 @@ test "colours each kind of Blood code" {
         put("/a.blood", "@inline fn go(x: u8) {\n  \"ăț 🛒\" 12 // 🎉\n\"\"\"\nfn\n\"\"\"")?
         let r = open_rig("/a.blood")?
         let want = [(3u64, 0u64, stafr.Kind.Attribute), (11, 0, .Keyword), (14, 0, .Function), (20, 0, .Type), (5, 1, .String), (13, 1, .Number), (16, 1, .Comment), (3, 3, .String)]
-        for (col, row, kind) in want { assert terminal.cell_style(r.term.rt.grid, col, row).fg == stafr.DARK.of(kind).to_term() }
+        for (col, row, kind) in want { assert terminal.cell_style(r.term.rt.grid, col, row).fg == terminal.unpack_color(stafr.DARK.of(kind).raw()) }
     }
 }
 
@@ -485,7 +485,7 @@ test "finds as you type, and leaves the text alone" {
         r.send("țar")
         assert shows(r, "1 of 3") && r.app.editor.position() == (1, 4)
         assert r.term.rt.grid.cursor_row == BAR && r.term.rt.grid.cursor_col == 10
-        assert terminal.cell_style(r.term.rt.grid, 3, 0).bg == stafr.DARK.selection.to_term()
+        assert terminal.cell_style(r.term.rt.grid, 3, 0).bg == terminal.unpack_color(stafr.DARK.selection.raw())
         r.send("a")
         assert shows(r, "1 of 1") && r.app.editor.position() == (2, 5)
         r.send("\u{7f}")
@@ -671,7 +671,7 @@ test "opens another file" {
         r.send("\r")
         assert r.bar().starts_with(" /b.blood ") && r.app.editor.text() == "fn ț() {}" && !r.app.modified()
         // Its tab is in the first row.
-        assert r.term.row(0) == " a ×  b.blood ×" && terminal.cell_style(r.term.rt.grid, 3, 1).fg == stafr.DARK.keyword.to_term()
+        assert r.term.row(0) == " a ×  b.blood ×" && terminal.cell_style(r.term.rt.grid, 3, 1).fg == terminal.unpack_color(stafr.DARK.keyword.raw())
         r.send("x$CTRL_S")
         assert disk("/b.blood")? == "xfn ț() {}" && disk("/a")? == "unu"
         // A path that can't be opened changes nothing, and a new one makes a new file.

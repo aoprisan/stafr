@@ -89,15 +89,15 @@ pub fn read_settings(text: str) -> std.Result<Settings, str> {
     .Ok(s)
 }
 
-priv fn colour_from(value: toml.Value) -> Option<tui.Color> {
+priv fn colour_from(value: toml.Value) -> Option<ui.tokens.PackedColor> {
     let .Str { v } = value else { return .None }
     if v.len() != 7 || v.byte(0) != '#' { return .None }
     let b = try { std.text.from_hex(v[1..7].clone())? } catch { std.Malformed { .. } => return .None }
-    .Some(tui.Color.rgb(b[0], b[1], b[2]))
+    .Some(ui.tokens.PackedColor.rgb(b[0], b[1], b[2]))
 }
 
 /// Changes a colour by its name in the file. Returns false if there is none.
-priv fn set_colour(mut p: stafr.Palette, name: str, to: tui.Color) -> bool {
+priv fn set_colour(mut p: stafr.Palette, name: str, to: ui.tokens.PackedColor) -> bool {
     match name {
         "gutter" => { p.gutter = to },
         "current_gutter" => { p.current_gutter = to },
