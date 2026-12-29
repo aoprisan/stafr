@@ -144,5 +144,5 @@ test "without the focus it looks the same, but for the caret" {
     for (x, row) in [(7u64, 2u64), (10, 2), (13, 2), (5, 3), (1, 0)] {
         assert terminal.cell_style(app.rt.grid, x, row).fg == terminal.cell_style(r.app.rt.grid, x, row).fg
     }
-    assert terminal.cell_style(app.rt.grid, 3, 0).bg == DARK.selection.to_term() && !app.rt.grid.cursor_visible
+    assert terminal.cell_style(app.rt.grid, 3, 0).bg == terminal.unpack_color(DARK.selection.raw()) && !app.rt.grid.cursor_visible
 }

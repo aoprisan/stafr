@@ -738,7 +738,7 @@ pub fn App.draw(mut a: App, mut v: tui.View<Msg>) {
     }
 }
 
-priv fn draw_message(mut v: tui.View<Msg>, message: str, colour: tui.Color) {
+priv fn draw_message(mut v: tui.View<Msg>, message: str, colour: ui.tokens.PackedColor) {
     v.row(tui.Box { width: .Fill, height: tui.Sizing.fixed(MESSAGE_ROWS.to_u16()), padding: tui.Insets.x(1), clip: true }) { v =>
         v.text(message, tui.TextOptions { foreground: colour, width: .Fill, wrap: true })
     }

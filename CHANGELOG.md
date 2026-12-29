@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+For Blood 0.0.26. A program that uses the widget needs it too. Its colours are now `ui.tokens.PackedColor`, which replaces `tui.Color`.
+
+- The file list leaves out names that are not UTF-8.
+
 ## 0.7.0
 
 Renaming in all files, running the program, the linter and settings. Still for Blood 0.0.23.

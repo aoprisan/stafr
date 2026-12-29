@@ -369,9 +369,9 @@ priv fn draw_output(mut v: tui.View<Msg>, mut a: App, area: Area) {
         }
         for i in o.top..std.num.min<u64>(o.top + o.page, count) {
             let picked = i == chosen && focused
-            v.row(tui.Box { background: if picked { palette.selection } else { tui.Color.default() }, ..line }) { v =>
+            v.row(tui.Box { background: if picked { palette.selection } else { ui.tokens.PackedColor.default() }, ..line }) { v =>
                 let leads = place_named(o.lines[i]) is .Some(_)
-                v.text_untrusted(o.lines[i], tui.TextOptions { foreground: if leads && !picked { palette.function } else { tui.Color.default() }, width: .Fill })
+                v.text_untrusted(o.lines[i], tui.TextOptions { foreground: if leads && !picked { palette.function } else { ui.tokens.PackedColor.default() }, width: .Fill })
             }
         }
     }

@@ -303,8 +303,8 @@ priv fn draw_tree(mut v: tui.View<Msg>, mut t: Tree, file: str, focused: bool, w
             let name = std.path.file_name(node.path) ?? node.path
             let depth = std.text.count(node.path, "/")
             let change = t.change_of(std.path.join(t.root, node.path))
-            let colour = if chosen { tui.Color.default() } else if change is .Some(c) { colour_of(c, palette) } else if node.is_folder { palette.function } else { tui.Color.default() }
-            v.row(tui.Box { background: if chosen { palette.selection } else { tui.Color.default() }, ..line }) { v =>
+            let colour = if chosen { ui.tokens.PackedColor.default() } else if change is .Some(c) { colour_of(c, palette) } else if node.is_folder { palette.function } else { ui.tokens.PackedColor.default() }
+            v.row(tui.Box { background: if chosen { palette.selection } else { ui.tokens.PackedColor.default() }, ..line }) { v =>
                 v.text_untrusted("${std.text.repeat("  ", depth)}$mark$name", tui.TextOptions { foreground: colour, bold: node.path == here, width: .Fill })
             }
         }

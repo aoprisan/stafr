@@ -60,7 +60,7 @@ test "problems, matches and the selection show in every part" {
     r.draw()
     assert r.app.row(0) == "!1     unu doi trei patru" && r.app.row(1) == "       cinci șase șapte"
     assert r.underlined(7, 1) && !r.underlined(8, 0)
-    let picked = stafr.DARK.selection.to_term()
+    let picked = terminal.unpack_color(stafr.DARK.selection.raw())
     assert r.background(3 + 8, 0) == picked && r.background(3 + 4, 1) == picked && r.background(3 + 6, 0) != picked
 }
 
@@ -119,7 +119,7 @@ test "a hint has its own colour, and an error in the same line goes first" {
     let r = rig("unu\ndoi trei")
     r.e.set_problems("unu\ndoi trei", [Problem { line: 1, column: 1, message: "ș", hint: true }, Problem { line: 2, column: 1, message: "h", hint: true }, Problem { line: 2, column: 5, message: "e" }])
     r.draw()
-    assert terminal.cell_style(r.app.rt.grid, 0, 0).fg == DARK.hint.to_term() && terminal.cell_style(r.app.rt.grid, 0, 1).fg == DARK.problem.to_term()
-    assert terminal.cell_style(r.app.rt.grid, 3, 1).fg == DARK.hint.to_term() && terminal.cell_style(r.app.rt.grid, 7, 1).fg == DARK.problem.to_term()
+    assert terminal.cell_style(r.app.rt.grid, 0, 0).fg == terminal.unpack_color(DARK.hint.raw()) && terminal.cell_style(r.app.rt.grid, 0, 1).fg == terminal.unpack_color(DARK.problem.raw())
+    assert terminal.cell_style(r.app.rt.grid, 3, 1).fg == terminal.unpack_color(DARK.hint.raw()) && terminal.cell_style(r.app.rt.grid, 7, 1).fg == terminal.unpack_color(DARK.problem.raw())
     assert r.e.is_hint_here()
 }

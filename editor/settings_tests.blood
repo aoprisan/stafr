@@ -9,7 +9,7 @@ test "reads settings, and a new file changes nothing" {
     let s = set(TEMPLATE)
     assert s.tab_width == 4 && !s.wrap && s.pairs && s.keys.len() == 0 && s.dark.comment == stafr.DARK.comment
     let s = set("tab_width = 2\nwrap = true\npairs = false\n[dark]\ncomment = \"#FF0080\"\n[light]\nhint = \"#000001\"\n[keys]\n\"alt-q\" = \"quit\"\n\"f7\" = \"none\"\n")
-    assert s.tab_width == 2 && s.wrap && !s.pairs && s.dark.comment == tui.Color.rgb(255, 0, 128) && s.light.hint == tui.Color.rgb(0, 0, 1)
+    assert s.tab_width == 2 && s.wrap && !s.pairs && s.dark.comment == ui.tokens.PackedColor.rgb(255, 0, 128) && s.light.hint == ui.tokens.PackedColor.rgb(0, 0, 1)
     assert s.keys.len() == 2 && s.keys[0].1 is .Some(_) && s.keys[1].1 is .None
 }
 
