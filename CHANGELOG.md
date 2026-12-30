@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+For Blood 0.0.28. The widget and the editor are the same.
+
 ## 0.8.0
 
 For Blood 0.0.27. A program that uses the widget needs it too. Its colours are now `ui.tokens.PackedColor`, which replaces `tui.Color`.
