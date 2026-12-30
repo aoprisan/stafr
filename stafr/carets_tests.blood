@@ -107,6 +107,20 @@ test "carets go up and down, and every one takes the keys" {
     assert carets_ok(r.e)
 }
 
+test "a line feed, which arrives as Ctrl-J, does what Enter does" {
+    let r = rig("    ș🛒 {\n    🛒ț {\nc")
+    r.e.goto(12)
+    r.key('j', CTRL)
+    assert marked(r.e) == "    ș🛒 {\n        |\n    🛒ț {\nc"
+    r.key('z', CTRL)
+    r.key(terminal.KEY_DOWN, CTRL_ALT)
+    r.key('j', CTRL)
+    assert marked(r.e) == "    ș🛒 {\n        |\n    🛒ț {\n        |\nc"
+    r.e.select_all()
+    r.key('j', CTRL)
+    assert r.e.text() == "\n"
+}
+
 test "indents, comments, breaks and closes lines at every caret" {
     let r = rig("    a {\n    b {\nc")
     r.e.goto(7)

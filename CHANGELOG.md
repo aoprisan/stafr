@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-For Blood 0.0.26. A program that uses the widget needs it too. Its colours are now `ui.tokens.PackedColor`, which replaces `tui.Color`.
+For Blood 0.0.27. A program that uses the widget needs it too. Its colours are now `ui.tokens.PackedColor`, which replaces `tui.Color`.
 
 - The file list leaves out names that are not UTF-8.
 

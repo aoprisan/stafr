@@ -256,6 +256,8 @@ priv fn Editor.press<H: Highlighter>(mut e: Editor<H>, code: u32) {
 /// Handles a key. Returns false if the editor has no use for it.
 pub fn Editor.handle_key<H: Highlighter>(mut e: Editor<H>, key: tui.KeyEvent) -> bool {
     if key.kind == terminal.KEY_RELEASE { return false }
+    // A line feed arrives as Ctrl-J. Some terminals send one for Shift-Enter or in a paste without brackets.
+    if key.mods == terminal.MOD_CTRL && key.code == 'j' { return e.handle_key(tui.KeyEvent { code: terminal.KEY_ENTER, kind: key.kind }) }
     e.away = false
     let before = (e.input.rev(), e.caret(), e.anchor, e.more.len())
     // Moving all of them may leave the main one where it is.
