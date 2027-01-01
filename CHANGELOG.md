@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-For Blood 0.0.28. The widget and the editor are the same.
+For Blood 0.0.30. The widget and the editor are the same.
 
 ## 0.8.0
 
